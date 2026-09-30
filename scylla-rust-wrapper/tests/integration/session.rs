@@ -1,13 +1,18 @@
 use std::{
     ffi::c_void,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use rusty_fork::rusty_fork_test;
 use scylla::errors::DbError;
 use scylla::statement::Consistency;
+use scylla_cql::{frame::request::options, frame::types};
 use scylla_proxy::{
-    Condition, ProxyError, RequestOpcode, RequestReaction, RequestRule, RunningProxy, WorkerError,
+    Condition, ProxyError, Reaction as _, RequestFrame, RequestOpcode, RequestReaction,
+    RequestRule, ResponseFrame, RunningProxy, WorkerError,
 };
 use scylladb::{
     api::{
@@ -17,8 +22,9 @@ use scylladb::{
         },
         cluster::{
             cass_cluster_free, cass_cluster_new, cass_cluster_set_client_id,
-            cass_cluster_set_contact_points, cass_cluster_set_execution_profile,
-            cass_cluster_set_latency_aware_routing, cass_cluster_set_retry_policy,
+            cass_cluster_set_contact_points, cass_cluster_set_driver_config_reporting,
+            cass_cluster_set_execution_profile, cass_cluster_set_latency_aware_routing,
+            cass_cluster_set_retry_policy,
         },
         error::CassError,
         execution_profile::{
@@ -28,7 +34,7 @@ use scylladb::{
         },
         future::{
             CassFuture, cass_future_error_code, cass_future_free, cass_future_set_callback,
-            cass_future_wait,
+            cass_future_wait, cass_future_wait_timed,
         },
         retry_policy::{
             CassRetryPolicy, cass_retry_policy_default_new, cass_retry_policy_fallthrough_new,
@@ -49,6 +55,7 @@ use scylladb::{
     },
     types::cass_bool_t,
 };
+use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
 
 use crate::utils::{
@@ -56,6 +63,143 @@ use crate::utils::{
     handshake_rules, make_c_str, mock_init_rules, proxy_uris_to_contact_points, setup_tracing,
     test_with_3_node_dry_mode_cluster,
 };
+
+fn driver_config_startup_rules(
+    control_tx: mpsc::UnboundedSender<(RequestFrame, Option<u16>)>,
+    pool_tx: mpsc::UnboundedSender<(RequestFrame, Option<u16>)>,
+) -> impl IntoIterator<Item = RequestRule> {
+    [
+        RequestRule(
+            Condition::ConnectionSeqNo(0).and(Condition::any([
+                Condition::RequestOpcode(RequestOpcode::Startup),
+                Condition::RequestOpcode(RequestOpcode::Register),
+            ])),
+            RequestReaction::forge_response(Arc::new(move |frame: RequestFrame| {
+                ResponseFrame::forged_ready(frame.params)
+            }))
+            .with_feedback_when_performed(control_tx),
+        ),
+        RequestRule(
+            // Pools initialize before the metadata worker starts repairing the failed control
+            // connection. Later connections may be replacement control connections.
+            Condition::ConnectionSeqNo(1).and(Condition::RequestOpcode(RequestOpcode::Startup)),
+            RequestReaction::forge_response(Arc::new(move |frame: RequestFrame| {
+                ResponseFrame::forged_ready(frame.params)
+            }))
+            .with_feedback_when_performed(pool_tx),
+        ),
+    ]
+    .into_iter()
+    .chain(handshake_rules())
+    .chain(generic_drop_queries_rules())
+}
+
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn driver_config_is_reported_once_and_can_be_disabled() {
+    setup_tracing();
+    for reporting_enabled in [true, false] {
+        let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+        let (pool_tx, mut pool_rx) = mpsc::unbounded_channel();
+        let (connect_tx, mut connect_rx) = tokio::sync::oneshot::channel();
+        let res = test_with_3_node_dry_mode_cluster(
+            move || driver_config_startup_rules(control_tx.clone(), pool_tx.clone()),
+            move |proxy_uris, proxy| {
+                let errors = connect_driver_config_session(&proxy_uris[0], reporting_enabled);
+                let _ = connect_tx.send(errors);
+                proxy
+            },
+        )
+        .with_current_subscriber()
+        .await;
+
+        match res {
+            Ok(()) => (),
+            Err(ProxyError::Worker(WorkerError::DriverDisconnected(_))) => (),
+            Err(err) => panic!("{err}"),
+        }
+
+        let (contact_point_error, connect_error) =
+            connect_rx.try_recv().expect("missing connection result");
+        assert_cass_error_eq(contact_point_error, CassError::CASS_OK);
+        assert_cass_error_eq(connect_error, CassError::CASS_OK);
+
+        // The first connection must register for events, independently identifying it as control.
+        // Feedback precedes each forged response, so connection completion needs no receive wait.
+        let (control_startup, _) = control_rx.try_recv().expect("missing control STARTUP");
+        let (control_register, _) = control_rx.try_recv().expect("missing control REGISTER");
+        assert_eq!(control_startup.opcode, RequestOpcode::Startup);
+        assert_eq!(control_register.opcode, RequestOpcode::Register);
+        assert!(control_rx.try_recv().is_err());
+        let (pool_startup, _) = pool_rx.try_recv().expect("missing pool STARTUP");
+        assert!(pool_rx.try_recv().is_err());
+        let startup_options = [control_startup, pool_startup]
+            .map(|frame| types::read_string_map(&mut &*frame.body).unwrap());
+
+        let session_ids = startup_options
+            .iter()
+            .map(|startup| {
+                startup
+                    .get(options::SESSION_ID)
+                    .expect("STARTUP frame omitted SESSION_ID")
+            })
+            .collect::<Vec<_>>();
+        assert!(!session_ids[0].is_empty());
+        assert!(session_ids.iter().all(|id| *id == session_ids[0]));
+
+        assert!(!startup_options[1].contains_key(options::DRIVER_CONFIG));
+        let control_report = startup_options[0].get(options::DRIVER_CONFIG);
+        if reporting_enabled {
+            let report = control_report.expect("control STARTUP omitted DRIVER_CONFIG");
+            assert!(report.len() <= 32 * 1024);
+
+            let report: serde_json::Value = serde_json::from_str(report).unwrap();
+            assert_eq!(report["version"], 1);
+            assert!(report["connection"].is_object());
+            assert!(report["control-plane"].is_object());
+            assert!(report["query"].is_object());
+        } else {
+            assert!(
+                control_report.is_none(),
+                "disabled DRIVER_CONFIG was reported"
+            );
+        }
+    }
+}
+
+fn connect_driver_config_session(
+    proxy_uri: &str,
+    reporting_enabled: bool,
+) -> (CassError, CassError) {
+    unsafe {
+        let contact_point = proxy_uri.split_once(':').unwrap().0;
+        let contact_point = std::ffi::CString::new(contact_point).unwrap();
+        let mut cluster_raw = cass_cluster_new();
+        let contact_point_error = cass_cluster_set_contact_points(
+            cluster_raw.borrow_mut(),
+            CassStrNulTerminated::from_raw(contact_point.as_ptr()),
+        );
+        cass_cluster_set_driver_config_reporting(
+            cluster_raw.borrow_mut(),
+            reporting_enabled as cass_bool_t,
+        );
+
+        let session_raw = cass_session_new();
+        let connect_future =
+            cass_session_connect(session_raw.borrow(), cluster_raw.borrow().into_c_const());
+        // Return on a stalled handshake so the caller can finish the proxy and close its sockets.
+        let connect_error = if cass_future_wait_timed(connect_future.borrow(), 10_000_000) != 0 {
+            cass_future_error_code(connect_future.borrow())
+        } else {
+            CassError::CASS_ERROR_LIB_REQUEST_TIMED_OUT
+        };
+        cass_future_free(connect_future);
+        cass_session_free(session_raw);
+        cass_cluster_free(cluster_raw);
+
+        (contact_point_error, connect_error)
+    }
+}
 
 #[tokio::test]
 #[ntest::timeout(30000)]
