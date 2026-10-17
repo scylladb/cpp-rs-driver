@@ -1731,6 +1731,129 @@ cass_cluster_set_contact_points_n(CassCluster* cluster,
                                   size_t contact_points_length);
 
 /**
+ * Enables Client Routes mode and appends a proxy configuration.
+ *
+ * Calling this function more than once appends another proxy configuration.
+ *
+ * Use Client Routes with ScyllaDB Cloud Private Connectivity, a ScyllaDB
+ * Cloud feature provided using AWS PrivateLink or Google Cloud Private Service
+ * Connect. With it, the client cannot reach the addresses advertised by
+ * cluster nodes. So the driver replaces those addresses with per-node proxy
+ * endpoints discovered from `system.client_routes`.
+ *
+ * Contact points are still required as bootstrap endpoints. On session startup,
+ * the driver reads routes from the `system.client_routes` table, filtering by
+ * the configured connection IDs. To keep the routes up to date, the driver
+ * reacts to `CLIENT_ROUTES_CHANGE` events. It also reads all routes again when
+ * it opens a new control connection. Each non-empty connection ID is assigned
+ * to the private connection by the cloud infrastructure.
+ *
+ * The driver connects to the hostname or IP address that
+ * `system.client_routes` reports for the connection ID. Only some network
+ * topologies need a different one: for them, use
+ * cass_cluster_add_client_routes_proxy_with_hostname_override().
+ *
+ * Mixed direct and routed topologies are not supported. TLS is not supported
+ * in Client Routes mode; configuring TLS causes the asynchronous session
+ * connection to fail. Other supported cluster
+ * settings, including authentication, compression, execution profiles, and
+ * timeouts, remain usable.
+ *
+ * _Advanced shard awareness_ (the choice of a source port that targets a
+ * shard) stays enabled. A connection reaches the requested shard only if the
+ * private endpoint forwards the source port to the node's shard-aware port,
+ * for example with Proxy Protocol v2. If it does not, the driver logs a
+ * warning and lets the node choose the shard. _Basic shard awareness_ (sending
+ * each request to the correct shard) works in both cases.
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] connection_id A non-empty connection ID used to select rows from
+ * `system.client_routes`. The string is copied into the cluster configuration;
+ * the memory pointed to by this parameter can be freed after this call.
+ * @return CASS_OK if successful, otherwise an error occurred.
+ *
+ * @see cass_cluster_add_client_routes_proxy_n()
+ * @see cass_cluster_add_client_routes_proxy_with_hostname_override()
+ * @see cass_cluster_set_contact_points()
+ */
+CASS_EXPORT CassError
+cass_cluster_add_client_routes_proxy(CassCluster* cluster,
+                                     const char* connection_id);
+
+/**
+ * Same as cass_cluster_add_client_routes_proxy(), but with lengths for string
+ * parameters.
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] connection_id A non-empty connection ID used to select rows from
+ * `system.client_routes`.
+ * @param[in] connection_id_length Length of connection_id in bytes.
+ * @return same as cass_cluster_add_client_routes_proxy()
+ *
+ * @see cass_cluster_add_client_routes_proxy()
+ */
+CASS_EXPORT CassError
+cass_cluster_add_client_routes_proxy_n(CassCluster* cluster,
+                                       const char* connection_id,
+                                       size_t connection_id_length);
+
+/**
+ * Same as cass_cluster_add_client_routes_proxy(), but the driver connects to
+ * the given hostname or IP address. It replaces the hostname or IP address
+ * that `system.client_routes` reports for the connection ID.
+ *
+ * Only some network topologies need this.
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] connection_id A non-empty connection ID used to select rows from
+ * `system.client_routes`. The string is copied into the cluster configuration;
+ * the memory pointed to by this parameter can be freed after this call.
+ * @param[in] hostname_override A non-empty proxy hostname or IP address to
+ * connect to. To use the hostname from `system.client_routes`, call
+ * cass_cluster_add_client_routes_proxy() instead. The string is copied into
+ * the cluster configuration; the memory pointed to by this parameter can be
+ * freed after this call.
+ * @return same as cass_cluster_add_client_routes_proxy()
+ *
+ * @see cass_cluster_add_client_routes_proxy()
+ * @see cass_cluster_add_client_routes_proxy_with_hostname_override_n()
+ */
+CASS_EXPORT CassError
+cass_cluster_add_client_routes_proxy_with_hostname_override(CassCluster* cluster,
+                                                            const char* connection_id,
+                                                            const char* hostname_override);
+
+/**
+ * Same as cass_cluster_add_client_routes_proxy_with_hostname_override(), but
+ * with lengths for string parameters.
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] connection_id A non-empty connection ID used to select rows from
+ * `system.client_routes`.
+ * @param[in] connection_id_length Length of connection_id in bytes.
+ * @param[in] hostname_override A non-empty proxy hostname or IP address to
+ * connect to.
+ * @param[in] hostname_override_length Length of hostname_override in bytes.
+ * @return same as cass_cluster_add_client_routes_proxy()
+ *
+ * @see cass_cluster_add_client_routes_proxy_with_hostname_override()
+ */
+CASS_EXPORT CassError
+cass_cluster_add_client_routes_proxy_with_hostname_override_n(CassCluster* cluster,
+                                                              const char* connection_id,
+                                                              size_t connection_id_length,
+                                                              const char* hostname_override,
+                                                              size_t hostname_override_length);
+
+/**
  * Sets the port.
  *
  * <b>Default:</b> 9042
