@@ -11,7 +11,7 @@ use scylladb::{
     api::{
         cluster::{
             CassCluster, cass_cluster_free, cass_cluster_new, cass_cluster_set_client_id,
-            cass_cluster_set_contact_points,
+            cass_cluster_set_contact_points, cass_cluster_set_driver_config_reporting,
         },
         error::CassError,
         session::{
@@ -21,6 +21,7 @@ use scylladb::{
         uuid::CassUuid,
     },
     argconv::{CMut, CassBorrowedExclusivePtr, CassBorrowedSharedPtr, CassStrNulTerminated},
+    types::{cass_bool_t, cass_false, cass_true},
 };
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
@@ -187,4 +188,62 @@ async fn session_id_of_session_is_sent() {
             .any(|opts| opts.get(options::SESSION_ID) == Some(&expected)),
         "no STARTUP frame has the SESSION_ID of the session"
     );
+}
+
+// Rust Driver tests the content of the driver configuration report and the
+// connections that send it. So the test below checks only if a report is
+// present.
+
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn driver_config_is_reported_only_when_enabled() {
+    setup_tracing();
+
+    struct TestCase {
+        name: &'static str,
+        /// The value for `cass_cluster_set_driver_config_reporting()`.
+        /// `None` means that the test does not call the function.
+        enabled: Option<cass_bool_t>,
+        expect_report: bool,
+    }
+
+    let test_cases = [
+        TestCase {
+            name: "default",
+            enabled: None,
+            expect_report: true,
+        },
+        TestCase {
+            name: "enabled",
+            enabled: Some(cass_true),
+            expect_report: true,
+        },
+        TestCase {
+            name: "disabled",
+            enabled: Some(cass_false),
+            expect_report: false,
+        },
+    ];
+
+    for test in test_cases {
+        let enabled = test.enabled;
+        let (startup_options, ()) = startup_options_of_new_session(
+            move |cluster| {
+                if let Some(enabled) = enabled {
+                    unsafe { cass_cluster_set_driver_config_reporting(cluster, enabled) }
+                }
+            },
+            |_session| {},
+        )
+        .await;
+
+        let reported = startup_options
+            .iter()
+            .any(|opts| opts.contains_key(options::DRIVER_CONFIG));
+        assert_eq!(
+            reported, test.expect_report,
+            "subcase {}: a STARTUP frame has DRIVER_CONFIG: {reported}",
+            test.name
+        );
+    }
 }
