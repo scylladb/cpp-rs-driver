@@ -748,6 +748,8 @@ mod tests {
     use std::ffi::c_char;
     use std::sync::Arc;
 
+    use scylla::errors::{ClientRoutesMetadataError, NextPageError, TypeCheckError};
+
     use super::*;
 
     type StrAccessor = unsafe extern "C" fn(
@@ -794,6 +796,73 @@ mod tests {
         }
         let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) };
         Ok(std::str::from_utf8(bytes).unwrap().to_owned())
+    }
+
+    // A `_` arm caught the errors of the next four tests and gave a wrong
+    // result for them:
+    // - `CASS_ERROR_LAST_ENTRY` as the code. It is the end marker of
+    //   `CassError` and not an error code: `cass_error_desc()` gives "" for it.
+    // - The defaults of the `cass_error_result_*` accessors for a server error
+    //   inside another error, although `cass_error_result_code()` gave its code.
+    // A `Wrong:` comment marks an assert of the current, wrong result.
+
+    #[test]
+    fn test_illegal_session_config_error_code() {
+        let error = NewSessionError::IllegalConfig("bad config".into());
+        // Wrong: an invalid session configuration needs an error code.
+        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+    }
+
+    #[test]
+    fn test_bad_client_routes_metadata_error_code() {
+        let error = MetadataError::ClientRoutes(ClientRoutesMetadataError::InvalidPortValue {
+            port: -1,
+            is_tls: false,
+        });
+        // Wrong: other bad metadata gives CASS_ERROR_LIB_UNEXPECTED_RESPONSE.
+        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+    }
+
+    #[test]
+    fn test_metadata_page_type_check_error_code() {
+        let error = NextRowError::NextPageError(NextPageError::TypeCheckError(
+            TypeCheckError::new(std::fmt::Error),
+        ));
+        // Wrong: a type check error on the first page gives CASS_ERROR_LIB_UNEXPECTED_RESPONSE.
+        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+    }
+
+    #[test]
+    fn test_db_error_inside_prepare_error_gives_code_and_details() {
+        // A PREPARE cannot get a `ReadTimeout` in practice, but the test needs a
+        // server error that has fields.
+        let error_result = Arc::new(CassErrorResult::Execution(ExecutionError::PrepareError(
+            PrepareError::AllAttemptsFailed {
+                first_attempt: RequestAttemptError::DbError(
+                    DbError::ReadTimeout {
+                        consistency: Consistency::LocalQuorum,
+                        received: 1,
+                        required: 2,
+                        data_present: false,
+                    },
+                    "reason".to_owned(),
+                ),
+            },
+        )));
+        let ptr = || ArcFFI::as_ptr(&error_result);
+        unsafe {
+            assert_eq!(
+                cass_error_result_code(ptr()),
+                CassError::CASS_ERROR_SERVER_READ_TIMEOUT
+            );
+            // Wrong: the code comes from the `ReadTimeout`, but the details do not.
+            assert_eq!(
+                cass_error_result_consistency(ptr()),
+                CassConsistency::CASS_CONSISTENCY_UNKNOWN
+            );
+            assert_eq!(cass_error_result_responses_received(ptr()), -1);
+            assert_eq!(cass_error_result_responses_required(ptr()), -1);
+        }
     }
 
     #[test]
@@ -1001,6 +1070,33 @@ mod tests {
                 invalid_type
             );
             assert_eq!(read_arg_type(error_result, 0), invalid_type);
+        }
+    }
+
+    #[test]
+    fn test_metadata_refresh_error_gives_client_code_without_details() {
+        // The driver gives `ExecutionError::MetadataError` only when the
+        // metadata refresh after a schema change fails. In this error, a server
+        // error is always inside a `MetadataFetchError` or a
+        // `ConnectionSetupRequestError`. Both are `#[non_exhaustive]` structs
+        // that have no public constructor, so a unit test cannot build them.
+        // Thus the test uses a connection pool error.
+        let error_result = Arc::new(CassErrorResult::Execution(ExecutionError::MetadataError(
+            MetadataError::ConnectionPoolError(ConnectionPoolError::Initializing),
+        )));
+        let ptr = || ArcFFI::as_ptr(&error_result);
+        unsafe {
+            // Wrong: the server already ran the statement, so the code must not
+            // be the code of the inner error.
+            assert_eq!(
+                cass_error_result_code(ptr()),
+                CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE
+            );
+            assert_eq!(
+                cass_error_result_consistency(ptr()),
+                CassConsistency::CASS_CONSISTENCY_UNKNOWN
+            );
+            assert_eq!(cass_error_result_responses_received(ptr()), -1);
         }
     }
 }
