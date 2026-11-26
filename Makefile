@@ -475,6 +475,32 @@ deny:
 	@cd ${CURRENT_DIR}/scylla-rust-wrapper
 	cargo deny check
 
+# The `non_exhaustive_omitted_patterns` lint is unstable, so only a nightly
+# toolchain can run it. This is the only target that uses nightly, and it is
+# not part of `check`: stable builds do not need nightly.
+#
+# Renovate moves the pin to a newer nightly once per month, in its own PR.
+# renovate.jsonc matches the NIGHTLY_TOOLCHAIN line, so keep its form.
+# After a bump (by Renovate or by hand):
+#   1. Run `make check-nightly-lints` and fix the new findings.
+#   2. If rustc itself fails (an internal compiler error, or an error in a
+#      dependency), the nightly is broken: try another date.
+# To try another nightly once: `make check-nightly-lints NIGHTLY_TOOLCHAIN=nightly`.
+NIGHTLY_TOOLCHAIN ?= nightly-2026-11-24
+# A separate target dir, so that nightly and stable do not rebuild each other's artifacts.
+NIGHTLY_LINTS_TARGET_DIR := target/nightly-lints
+
+# Installs the toolchain only if it is missing. So a run with an installed
+# toolchain does not download or update Rust, and does not update a floating
+# `nightly`.
+.PHONY: check-nightly-lints
+check-nightly-lints:
+	@echo "Running \"cargo +${NIGHTLY_TOOLCHAIN} check --all-targets\" with \"--cfg nightly_lints\" in ./scylla-rust-wrapper"
+	@cd ${CURRENT_DIR}/scylla-rust-wrapper
+	@command -v rustup >/dev/null 2>&1 || { echo "check-nightly-lints needs rustup to install ${NIGHTLY_TOOLCHAIN}." >&2; exit 1; }
+	RUSTUP_AUTO_INSTALL=0 rustup which --toolchain "${NIGHTLY_TOOLCHAIN}" rustc >/dev/null 2>&1 || rustup toolchain install --no-self-update --profile minimal "${NIGHTLY_TOOLCHAIN}"
+	RUSTFLAGS="${FULL_RUSTFLAGS} --cfg nightly_lints" cargo "+${NIGHTLY_TOOLCHAIN}" check --all-targets --target-dir "${NIGHTLY_LINTS_TARGET_DIR}"
+
 check: check-clang-format check-cargo check-cargo-clippy check-cargo-fmt
 
 fix: fix-clang-format fix-cargo fix-cargo-clippy fix-cargo-fmt

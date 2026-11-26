@@ -24,6 +24,21 @@
     "schedule": [
         "* * * * 6"
     ],
+    "customManagers": [
+        {
+            "description": "The pinned nightly of `make check-nightly-lints`. The rust-version datasource lists every dated nightly. With rust-release-channel versioning, a nightly moves only to a newer nightly, never to a stable release.",
+            "customType": "regex",
+            "managerFilePatterns": [
+                "/^Makefile$/"
+            ],
+            "matchStrings": [
+                "NIGHTLY_TOOLCHAIN \\?= (?<currentValue>nightly-\\d{4}-\\d{2}-\\d{2})"
+            ],
+            "depNameTemplate": "rust-nightly",
+            "datasourceTemplate": "rust-version",
+            "versioningTemplate": "rust-release-channel"
+        }
+    ],
     "lockFileMaintenance": {
         "enabled": true,
         "schedule": [
@@ -61,6 +76,21 @@
                 "/^https://github\\.com/scylladb/scylla-rust-driver(\\.git)?$/"
             ],
             "enabled": false
+        },
+        {
+            "description": "Move the pinned nightly once per month, in its own PR, so a broken nightly does not block the weekly group. An open PR keeps its nightly, so its CI result stays valid.",
+            "matchManagers": [
+                "custom.regex"
+            ],
+            "matchDepNames": [
+                "rust-nightly"
+            ],
+            "schedule": [
+                "* * 1 * *"
+            ],
+            "updateNotScheduled": false,
+            "groupName": null,
+            "groupSlug": null
         },
         {
             "matchManagers": [
