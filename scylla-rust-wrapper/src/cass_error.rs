@@ -243,7 +243,13 @@ impl ToCassError for NextRowError {
                 scylla::errors::NextPageError::ResultMetadataParseError(_) => {
                     CassError::CASS_ERROR_LIB_INVALID_DATA
                 }
-                // non_exhaustive
+                // The wrapper gets a `NextRowError` only from a metadata fetch.
+                // There, the same type check on the first page gives
+                // `MetadataFetchErrorKind::InvalidColumnType`.
+                scylla::errors::NextPageError::TypeCheckError(_) => {
+                    CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE
+                }
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
                 _ => CassError::CASS_ERROR_LAST_ENTRY,
             },
             NextRowError::RowDeserializationError(_) => CassError::CASS_ERROR_LIB_INVALID_DATA,
@@ -832,8 +838,10 @@ mod tests {
         let error = NextRowError::NextPageError(NextPageError::TypeCheckError(
             TypeCheckError::new(std::fmt::Error),
         ));
-        // Wrong: a type check error on the first page gives CASS_ERROR_LIB_UNEXPECTED_RESPONSE.
-        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+        assert_eq!(
+            error.to_cass_error(),
+            CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE
+        );
     }
 
     #[test]
