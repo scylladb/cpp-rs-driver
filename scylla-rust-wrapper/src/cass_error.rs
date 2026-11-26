@@ -183,7 +183,9 @@ impl ToCassError for NewSessionError {
             NewSessionError::UseKeyspaceError(_) => {
                 CassError::CASS_ERROR_LIB_UNABLE_TO_SET_KEYSPACE
             }
-            // NS error is non_exhaustive
+            // The session options do not go together, so the parameters are bad.
+            NewSessionError::IllegalConfig(_) => CassError::CASS_ERROR_LIB_BAD_PARAMS,
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
             _ => CassError::CASS_ERROR_LAST_ENTRY,
         }
     }
@@ -809,8 +811,7 @@ mod tests {
     #[test]
     fn test_illegal_session_config_error_code() {
         let error = NewSessionError::IllegalConfig("bad config".into());
-        // Wrong: an invalid session configuration needs an error code.
-        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LIB_BAD_PARAMS);
     }
 
     #[test]
