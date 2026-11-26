@@ -420,29 +420,23 @@ pub(crate) mod cass_raw_value {
             // Handle the "empty" values. cpp-driver fallbacks to null if:
             // 1. the value is "empty", AND
             // 2. the type is non-string/non-byte and emptiable.
+            // The Rust driver decides which types are emptiable, so a driver bump
+            // that adds a type also updates this rule.
             // TODO: Extend the C API and support "empty" values.
-            let slice = match (typ, v) {
-                // For non-emptiable/string/byte types just return the slice.
-                (
-                    // These types do not support "empty values".
-                    // See https://github.com/scylladb/scylla-rust-driver/blob/v1.1.0/scylla-cql/src/frame/response/result.rs#L220-L240.
-                    ColumnType::Collection { .. }
-                    | ColumnType::UserDefinedType { .. }
-                    | ColumnType::Native(NativeType::Duration)
-                    | ColumnType::Native(NativeType::Counter)
-
-                    // string/byte types
-                    | ColumnType::Native(NativeType::Ascii)
-                    | ColumnType::Native(NativeType::Text)
-                    | ColumnType::Native(NativeType::Blob),
-                    slice,
-                ) => slice,
-
+            let is_string_or_bytes = matches!(
+                typ,
+                ColumnType::Native(NativeType::Ascii | NativeType::Text | NativeType::Blob)
+            );
+            let slice = match v {
+                // For the string and bytes types, zero bytes is a normal value:
+                // an empty string or an empty blob. cpp-driver returns it as it is.
+                // The Rust driver says that these types support the empty value too,
+                // so this arm must come before the next one.
+                v if is_string_or_bytes => v,
                 // For the types that support "empty" values, fallback to null.
-                (_, Some(slice)) if slice.is_empty() => None,
-
-                // Value is not "empty", just return the slice.
-                (_, slice) => slice,
+                Some(slice) if slice.is_empty() && typ.supports_special_empty_value() => None,
+                // For other values, just return the slice.
+                v => v,
             };
 
             let item_count =
