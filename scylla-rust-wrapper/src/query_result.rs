@@ -398,6 +398,8 @@ pub(crate) mod cass_raw_value {
                 ColumnType::UserDefinedType { definition, .. } => {
                     Ok(Some(definition.field_types.len()))
                 }
+                ColumnType::Native(_) => Ok(None),
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
                 _ => Ok(None),
             })
             .transpose()?
@@ -877,6 +879,29 @@ pub unsafe extern "C" fn cass_value_get_int64(
             }
             Err(e) => return e.to_cass_error(),
         },
+        ColumnType::Native(
+            NativeType::Ascii
+            | NativeType::Boolean
+            | NativeType::Blob
+            | NativeType::Date
+            | NativeType::Decimal
+            | NativeType::Double
+            | NativeType::Duration
+            | NativeType::Float
+            | NativeType::Int
+            | NativeType::Text
+            | NativeType::Inet
+            | NativeType::SmallInt
+            | NativeType::TinyInt
+            | NativeType::Timeuuid
+            | NativeType::Uuid
+            | NativeType::Varint,
+        )
+        | ColumnType::Collection { .. }
+        | ColumnType::Vector { .. }
+        | ColumnType::UserDefinedType { .. }
+        | ColumnType::Tuple(_) => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         _ => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
     };
 
@@ -907,6 +932,31 @@ pub unsafe extern "C" fn cass_value_get_uuid(
             }
             Err(e) => return e.to_cass_error(),
         },
+        ColumnType::Native(
+            NativeType::Ascii
+            | NativeType::Boolean
+            | NativeType::Blob
+            | NativeType::Counter
+            | NativeType::Date
+            | NativeType::Decimal
+            | NativeType::Double
+            | NativeType::Duration
+            | NativeType::Float
+            | NativeType::Int
+            | NativeType::BigInt
+            | NativeType::Text
+            | NativeType::Timestamp
+            | NativeType::Inet
+            | NativeType::SmallInt
+            | NativeType::TinyInt
+            | NativeType::Time
+            | NativeType::Varint,
+        )
+        | ColumnType::Collection { .. }
+        | ColumnType::Vector { .. }
+        | ColumnType::UserDefinedType { .. }
+        | ColumnType::Tuple(_) => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         _ => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
     };
 
@@ -977,6 +1027,31 @@ pub unsafe extern "C" fn cass_value_get_string(
                 Err(e) => return e.to_cass_error(),
             }
         }
+        ColumnType::Native(
+            NativeType::Boolean
+            | NativeType::Blob
+            | NativeType::Counter
+            | NativeType::Date
+            | NativeType::Decimal
+            | NativeType::Double
+            | NativeType::Duration
+            | NativeType::Float
+            | NativeType::Int
+            | NativeType::BigInt
+            | NativeType::Timestamp
+            | NativeType::Inet
+            | NativeType::SmallInt
+            | NativeType::TinyInt
+            | NativeType::Time
+            | NativeType::Timeuuid
+            | NativeType::Uuid
+            | NativeType::Varint,
+        )
+        | ColumnType::Collection { .. }
+        | ColumnType::Vector { .. }
+        | ColumnType::UserDefinedType { .. }
+        | ColumnType::Tuple(_) => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         _ => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
     };
 

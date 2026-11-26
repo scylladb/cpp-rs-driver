@@ -277,15 +277,24 @@ mod tuple_iterator {
 
     impl<'frame, 'metadata> DeserializeValue<'frame, 'metadata> for TupleIterator<'frame, 'metadata> {
         fn type_check(typ: &ColumnType) -> Result<(), TypeCheckError> {
-            match typ {
-                ColumnType::Tuple { .. } => Ok(()),
-                _ => Err(TypeCheckError::new(value::BuiltinTypeCheckError {
+            let not_tuple = || {
+                Err(TypeCheckError::new(value::BuiltinTypeCheckError {
                     rust_name: std::any::type_name::<Self>(),
                     cql_type: typ.clone().into_owned(),
                     kind: value::BuiltinTypeCheckErrorKind::TupleError(
                         value::TupleTypeCheckErrorKind::NotTuple,
                     ),
-                })),
+                }))
+            };
+
+            match typ {
+                ColumnType::Tuple { .. } => Ok(()),
+                ColumnType::Native(_)
+                | ColumnType::Collection { .. }
+                | ColumnType::Vector { .. }
+                | ColumnType::UserDefinedType { .. } => not_tuple(),
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+                _ => not_tuple(),
             }
         }
 
@@ -303,6 +312,13 @@ mod tuple_iterator {
 
             let metadata = match typ {
                 ColumnType::Tuple(types) => types.as_slice(),
+                ColumnType::Native(_)
+                | ColumnType::Collection { .. }
+                | ColumnType::Vector { .. }
+                | ColumnType::UserDefinedType { .. } => {
+                    unreachable!("Typecheck should have prevented this scenario!")
+                }
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
                 _ => {
                     unreachable!("Typecheck should have prevented this scenario!")
                 }
