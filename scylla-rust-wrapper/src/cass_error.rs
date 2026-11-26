@@ -211,9 +211,10 @@ impl ToCassError for MetadataError {
             MetadataError::Keyspaces(_)
             | MetadataError::Peers(_)
             | MetadataError::Tables(_)
-            | MetadataError::Udts(_) => CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
+            | MetadataError::Udts(_)
+            | MetadataError::ClientRoutes(_) => CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
 
-            // non_exhaustive
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
             _ => CassError::CASS_ERROR_LAST_ENTRY,
         }
     }
@@ -817,8 +818,10 @@ mod tests {
             port: -1,
             is_tls: false,
         });
-        // Wrong: other bad metadata gives CASS_ERROR_LIB_UNEXPECTED_RESPONSE.
-        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+        assert_eq!(
+            error.to_cass_error(),
+            CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE
+        );
     }
 
     #[test]
