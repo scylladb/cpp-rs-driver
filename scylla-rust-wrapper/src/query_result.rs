@@ -1568,4 +1568,66 @@ mod tests {
             assert!(RefFFI::is_null(&value));
         }
     }
+
+    /// An empty value (zero bytes) becomes null, as in cpp-driver, if its type
+    /// supports the empty value and is not a string or bytes type. A value of
+    /// another type keeps the empty slice.
+    #[test]
+    fn test_empty_value_falls_back_to_null_for_emptiable_types() {
+        use super::cass_raw_value::CassRawValue;
+        use scylla::cluster::metadata::UserDefinedType;
+        use scylla::deserialize::FrameSlice;
+        use scylla::deserialize::value::DeserializeValue;
+
+        let int = || ColumnType::Native(NativeType::Int);
+        let empty = || Some(FrameSlice::new_borrowed(&[]));
+
+        let null_types = [
+            int(),
+            ColumnType::Native(NativeType::Boolean),
+            ColumnType::Native(NativeType::Uuid),
+            ColumnType::Tuple(vec![int()]),
+            ColumnType::Vector {
+                typ: Box::new(ColumnType::Native(NativeType::Float)),
+                dimensions: 2,
+            },
+        ];
+        for typ in &null_types {
+            let value = CassRawValue::deserialize(typ, empty()).unwrap();
+            assert!(value.slice().is_none(), "{typ:?}: expected null");
+        }
+
+        let kept_types = [
+            // String and bytes types.
+            ColumnType::Native(NativeType::Ascii),
+            ColumnType::Native(NativeType::Text),
+            ColumnType::Native(NativeType::Blob),
+            // Types that do not support the empty value.
+            ColumnType::Native(NativeType::Counter),
+            ColumnType::Native(NativeType::Duration),
+            ColumnType::UserDefinedType {
+                frozen: false,
+                definition: Arc::new(UserDefinedType {
+                    name: "udt".into(),
+                    keyspace: "ks".into(),
+                    field_types: vec![("a".into(), int())],
+                }),
+            },
+        ];
+        for typ in &kept_types {
+            let value = CassRawValue::deserialize(typ, empty()).unwrap();
+            assert!(
+                value.slice().is_some_and(|slice| slice.is_empty()),
+                "{typ:?}: expected the empty slice"
+            );
+        }
+
+        // A collection does not support the empty value either. It keeps the
+        // empty slice, so reading the collection length fails.
+        let list = ColumnType::Collection {
+            frozen: false,
+            typ: CollectionType::List(Box::new(int())),
+        };
+        assert!(CassRawValue::deserialize(&list, empty()).is_err());
+    }
 }
