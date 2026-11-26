@@ -200,40 +200,7 @@ impl ToCassError for MetadataError {
                 }
                 MetadataFetchErrorKind::PrepareError(e) => e.to_cass_error(),
                 MetadataFetchErrorKind::SerializationError(e) => e.to_cass_error(),
-                MetadataFetchErrorKind::NextRowError(e) => {
-                    match e {
-                        // CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE
-                        NextRowError::NextPageError(next_page_error) => match next_page_error {
-                            scylla::errors::NextPageError::PartitionKeyError(_) => {
-                                CassError::CASS_ERROR_LIB_MESSAGE_ENCODE
-                            }
-                            scylla::errors::NextPageError::RequestFailure(e) => {
-                                match e {
-                                    RequestError::EmptyPlan => {
-                                        CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE
-                                    }
-                                    RequestError::ConnectionPoolError(e) => e.to_cass_error(),
-                                    RequestError::RequestTimeout(_) => {
-                                        CassError::CASS_ERROR_LIB_REQUEST_TIMED_OUT
-                                    }
-                                    RequestError::LastAttemptError(e) => e.to_cass_error(),
-                                    // non_exhaustive
-                                    _ => CassError::CASS_ERROR_LAST_ENTRY,
-                                }
-                            }
-                            scylla::errors::NextPageError::ResultMetadataParseError(_) => {
-                                CassError::CASS_ERROR_LIB_INVALID_DATA
-                            }
-                            // non_exhaustive
-                            _ => CassError::CASS_ERROR_LAST_ENTRY,
-                        },
-                        NextRowError::RowDeserializationError(_) => {
-                            CassError::CASS_ERROR_LIB_INVALID_DATA
-                        }
-                        // non_exhaustive
-                        _ => CassError::CASS_ERROR_LAST_ENTRY,
-                    }
-                }
+                MetadataFetchErrorKind::NextRowError(e) => e.to_cass_error(),
 
                 // non_exhaustive
                 _ => CassError::CASS_ERROR_LAST_ENTRY,
@@ -244,6 +211,39 @@ impl ToCassError for MetadataError {
             | MetadataError::Tables(_)
             | MetadataError::Udts(_) => CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
 
+            // non_exhaustive
+            _ => CassError::CASS_ERROR_LAST_ENTRY,
+        }
+    }
+}
+
+impl ToCassError for NextRowError {
+    fn to_cass_error(&self) -> CassError {
+        match self {
+            // CassError::CASS_ERROR_LIB_UNEXPECTED_RESPONSE
+            NextRowError::NextPageError(next_page_error) => match next_page_error {
+                scylla::errors::NextPageError::PartitionKeyError(_) => {
+                    CassError::CASS_ERROR_LIB_MESSAGE_ENCODE
+                }
+                scylla::errors::NextPageError::RequestFailure(e) => {
+                    match e {
+                        RequestError::EmptyPlan => CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE,
+                        RequestError::ConnectionPoolError(e) => e.to_cass_error(),
+                        RequestError::RequestTimeout(_) => {
+                            CassError::CASS_ERROR_LIB_REQUEST_TIMED_OUT
+                        }
+                        RequestError::LastAttemptError(e) => e.to_cass_error(),
+                        // non_exhaustive
+                        _ => CassError::CASS_ERROR_LAST_ENTRY,
+                    }
+                }
+                scylla::errors::NextPageError::ResultMetadataParseError(_) => {
+                    CassError::CASS_ERROR_LIB_INVALID_DATA
+                }
+                // non_exhaustive
+                _ => CassError::CASS_ERROR_LAST_ENTRY,
+            },
+            NextRowError::RowDeserializationError(_) => CassError::CASS_ERROR_LIB_INVALID_DATA,
             // non_exhaustive
             _ => CassError::CASS_ERROR_LAST_ENTRY,
         }
