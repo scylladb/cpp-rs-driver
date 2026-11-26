@@ -829,9 +829,16 @@ pub unsafe extern "C" fn cass_session_get_metrics(
         // Histogram is empty, but we don't want to return because there
         // are other metrics that don't depend on histogram.
         Err(MetricsError::Empty) => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        // For the same reason, do not return on an error. This function
+        // cannot report the error, so log it and use zeros.
+        Err(e @ MetricsError::HistogramError(_)) => {
+            tracing::error!("Failed to get metrics snapshot: {}", e);
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        }
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         Err(e) => {
             tracing::error!("Failed to get metrics snapshot: {}", e);
-            return;
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         }
     };
 
