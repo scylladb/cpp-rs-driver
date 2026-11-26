@@ -68,6 +68,19 @@ jobs:
           path: ${{ env.INTEGRATION_TEST_BIN }}
           key: ${{ env.INTEGRATION_TEST_BIN_CACHE_KEY }}
 
+  # Runs `cargo check` with the nightly-only lint `non_exhaustive_omitted_patterns`.
+  # The lint fails when a `_` arm catches a known variant of a `#[non_exhaustive]`
+  # enum of the Rust Driver. The Makefile pins the nightly and installs it.
+  nightly-lints:
+    name: Nightly lints
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Check nightly lints
+        run: make check-nightly-lints
+
   scylla-integration-tests:
     name: Scylla ITs
     runs-on: ubuntu-22.04
