@@ -240,10 +240,11 @@ impl ToCassError for NextRowError {
                         _ => CassError::CASS_ERROR_LAST_ENTRY,
                     }
                 }
-                scylla::errors::NextPageError::ResultMetadataParseError(_) => {
+                scylla::errors::NextPageError::ResultMetadataParseError(_)
+                | scylla::errors::NextPageError::TypeCheckError(_) => {
                     CassError::CASS_ERROR_LIB_INVALID_DATA
                 }
-                // non_exhaustive
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
                 _ => CassError::CASS_ERROR_LAST_ENTRY,
             },
             NextRowError::RowDeserializationError(_) => CassError::CASS_ERROR_LIB_INVALID_DATA,
@@ -829,8 +830,10 @@ mod tests {
         let error = NextRowError::NextPageError(NextPageError::TypeCheckError(
             TypeCheckError::new(std::fmt::Error),
         ));
-        // Wrong: other errors in the rows of a page give CASS_ERROR_LIB_INVALID_DATA.
-        assert_eq!(error.to_cass_error(), CassError::CASS_ERROR_LAST_ENTRY);
+        assert_eq!(
+            error.to_cass_error(),
+            CassError::CASS_ERROR_LIB_INVALID_DATA
+        );
     }
 
     #[test]
