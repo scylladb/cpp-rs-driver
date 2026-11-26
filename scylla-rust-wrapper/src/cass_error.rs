@@ -742,3 +742,218 @@ pub unsafe extern "C" fn cass_error_desc(error: CassError) -> CassStrNulTerminat
 
     CassStrNulTerminated::from_cstr(desc)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::c_char;
+    use std::sync::Arc;
+
+    use super::*;
+
+    type StrAccessor = unsafe extern "C" fn(
+        CassBorrowedSharedPtr<CassErrorResult, CConst>,
+        *mut *const c_char,
+        *mut size_t,
+    ) -> CassError;
+
+    fn db_error_result(db_error: DbError) -> Arc<CassErrorResult> {
+        Arc::new(CassErrorResult::Execution(
+            ExecutionError::LastAttemptError(RequestAttemptError::DbError(
+                db_error,
+                "reason".to_owned(),
+            )),
+        ))
+    }
+
+    /// Calls an accessor that returns a string, and copies the string.
+    fn read_str(
+        accessor: StrAccessor,
+        error_result: &Arc<CassErrorResult>,
+    ) -> Result<String, CassError> {
+        let mut ptr: *const c_char = std::ptr::null();
+        let mut len: size_t = 0;
+        let code = unsafe { accessor(ArcFFI::as_ptr(error_result), &mut ptr, &mut len) };
+        if code != CassError::CASS_OK {
+            return Err(code);
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) };
+        Ok(std::str::from_utf8(bytes).unwrap().to_owned())
+    }
+
+    fn read_arg_type(
+        error_result: &Arc<CassErrorResult>,
+        index: size_t,
+    ) -> Result<String, CassError> {
+        let mut ptr: *const c_char = std::ptr::null();
+        let mut len: size_t = 0;
+        let code = unsafe {
+            cass_error_result_arg_type(ArcFFI::as_ptr(error_result), index, &mut ptr, &mut len)
+        };
+        if code != CassError::CASS_OK {
+            return Err(code);
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) };
+        Ok(std::str::from_utf8(bytes).unwrap().to_owned())
+    }
+
+    #[test]
+    fn test_error_result_accessors_read_db_error_fields() {
+        let invalid_type = Err(CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE);
+
+        let read_failure = db_error_result(DbError::ReadFailure {
+            consistency: Consistency::Quorum,
+            received: 1,
+            required: 2,
+            numfailures: 3,
+            data_present: true,
+        });
+        let ptr = || ArcFFI::as_ptr(&read_failure);
+        unsafe {
+            assert_eq!(
+                cass_error_result_consistency(ptr()),
+                CassConsistency::CASS_CONSISTENCY_QUORUM
+            );
+            assert_eq!(cass_error_result_responses_received(ptr()), 1);
+            assert_eq!(cass_error_result_responses_required(ptr()), 2);
+            assert_eq!(cass_error_result_num_failures(ptr()), 3);
+            assert_eq!(cass_error_result_data_present(ptr()), cass_true);
+            assert_eq!(
+                cass_error_result_write_type(ptr()),
+                CassWriteType::CASS_WRITE_TYPE_UNKNOWN
+            );
+        }
+
+        // For `Unavailable`, the received responses are the alive nodes.
+        let unavailable = db_error_result(DbError::Unavailable {
+            consistency: Consistency::One,
+            required: 3,
+            alive: 1,
+        });
+        let ptr = || ArcFFI::as_ptr(&unavailable);
+        unsafe {
+            assert_eq!(
+                cass_error_result_consistency(ptr()),
+                CassConsistency::CASS_CONSISTENCY_ONE
+            );
+            assert_eq!(cass_error_result_responses_received(ptr()), 1);
+            assert_eq!(cass_error_result_responses_required(ptr()), 3);
+            assert_eq!(cass_error_result_num_failures(ptr()), -1);
+            assert_eq!(cass_error_result_data_present(ptr()), cass_false);
+        }
+
+        let write_timeout = db_error_result(DbError::WriteTimeout {
+            consistency: Consistency::All,
+            received: 1,
+            required: 2,
+            write_type: WriteType::Batch,
+        });
+        let ptr = || ArcFFI::as_ptr(&write_timeout);
+        unsafe {
+            assert_eq!(
+                cass_error_result_consistency(ptr()),
+                CassConsistency::CASS_CONSISTENCY_ALL
+            );
+            assert_eq!(
+                cass_error_result_write_type(ptr()),
+                CassWriteType::CASS_WRITE_TYPE_BATCH
+            );
+            assert_eq!(cass_error_result_num_failures(ptr()), -1);
+            assert_eq!(cass_error_result_data_present(ptr()), cass_false);
+        }
+
+        let already_exists = db_error_result(DbError::AlreadyExists {
+            keyspace: "ks".to_owned(),
+            table: "tbl".to_owned(),
+        });
+        assert_eq!(
+            read_str(cass_error_result_keyspace, &already_exists),
+            Ok("ks".to_owned())
+        );
+        assert_eq!(
+            read_str(cass_error_result_table, &already_exists),
+            Ok("tbl".to_owned())
+        );
+        assert_eq!(
+            read_str(cass_error_result_function, &already_exists),
+            invalid_type
+        );
+        assert_eq!(
+            unsafe { cass_error_num_arg_types(ArcFFI::as_ptr(&already_exists)) },
+            0
+        );
+
+        let function_failure = db_error_result(DbError::FunctionFailure {
+            keyspace: "ks".to_owned(),
+            function: "f".to_owned(),
+            arg_types: vec!["int".to_owned(), "text".to_owned()],
+        });
+        assert_eq!(
+            read_str(cass_error_result_keyspace, &function_failure),
+            Ok("ks".to_owned())
+        );
+        assert_eq!(
+            read_str(cass_error_result_table, &function_failure),
+            invalid_type
+        );
+        assert_eq!(
+            read_str(cass_error_result_function, &function_failure),
+            Ok("f".to_owned())
+        );
+        assert_eq!(
+            unsafe { cass_error_num_arg_types(ArcFFI::as_ptr(&function_failure)) },
+            2
+        );
+        assert_eq!(read_arg_type(&function_failure, 1), Ok("text".to_owned()));
+        assert_eq!(
+            read_arg_type(&function_failure, 2),
+            Err(CassError::CASS_ERROR_LIB_INDEX_OUT_OF_BOUNDS)
+        );
+    }
+
+    #[test]
+    fn test_error_result_accessors_give_defaults_without_db_error_fields() {
+        let invalid_type = Err(CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE);
+        let error_results = [
+            // A server error without fields.
+            db_error_result(DbError::SyntaxError),
+            // A client-side error of the last attempt.
+            Arc::new(CassErrorResult::Execution(
+                ExecutionError::LastAttemptError(RequestAttemptError::UnableToAllocStreamId),
+            )),
+            // An execution error that is not an error of the last attempt.
+            Arc::new(CassErrorResult::Execution(ExecutionError::EmptyPlan)),
+        ];
+
+        for error_result in &error_results {
+            let ptr = || ArcFFI::as_ptr(error_result);
+            unsafe {
+                assert_eq!(
+                    cass_error_result_consistency(ptr()),
+                    CassConsistency::CASS_CONSISTENCY_UNKNOWN
+                );
+                assert_eq!(cass_error_result_responses_received(ptr()), -1);
+                assert_eq!(cass_error_result_responses_required(ptr()), -1);
+                assert_eq!(cass_error_result_num_failures(ptr()), -1);
+                assert_eq!(cass_error_result_data_present(ptr()), cass_false);
+                assert_eq!(
+                    cass_error_result_write_type(ptr()),
+                    CassWriteType::CASS_WRITE_TYPE_UNKNOWN
+                );
+                assert_eq!(cass_error_num_arg_types(ptr()), 0);
+            }
+            assert_eq!(
+                read_str(cass_error_result_keyspace, error_result),
+                invalid_type
+            );
+            assert_eq!(
+                read_str(cass_error_result_table, error_result),
+                invalid_type
+            );
+            assert_eq!(
+                read_str(cass_error_result_function, error_result),
+                invalid_type
+            );
+            assert_eq!(read_arg_type(error_result, 0), invalid_type);
+        }
+    }
+}
