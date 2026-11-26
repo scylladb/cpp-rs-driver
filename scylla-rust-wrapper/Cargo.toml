@@ -71,4 +71,5 @@ unnameable_types = "warn"
 unreachable_pub = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(cpp_integration_testing)',
+    'cfg(nightly_lints)',
 ] }
