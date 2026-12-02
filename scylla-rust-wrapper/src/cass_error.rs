@@ -379,6 +379,141 @@ impl From<&WriteType> for CassWriteType {
     }
 }
 
+/// The details of a server error that the `cass_error_result_*` accessors
+/// read. A field is `None` if the server error does not carry it.
+///
+/// `DbErrorDetails::of()` is the only match on `DbError` for all the
+/// accessors. So a new `DbError` variant fails the nightly lint here once,
+/// not in each accessor, and its arm decides all fields at once.
+#[derive(Default)]
+struct DbErrorDetails<'a> {
+    consistency: Option<Consistency>,
+    responses_received: Option<i32>,
+    responses_required: Option<i32>,
+    num_failures: Option<i32>,
+    data_present: Option<bool>,
+    write_type: Option<&'a WriteType>,
+    keyspace: Option<&'a str>,
+    table: Option<&'a str>,
+    function: Option<&'a str>,
+    arg_types: Option<&'a [String]>,
+}
+
+impl<'a> DbErrorDetails<'a> {
+    /// The details of the server error of the last attempt.
+    fn of_result(error_result: &'a CassErrorResult) -> Self {
+        match error_result {
+            CassErrorResult::Execution(ExecutionError::LastAttemptError(
+                RequestAttemptError::DbError(db_error, _),
+            )) => Self::of(db_error),
+            _ => Self::default(),
+        }
+    }
+
+    fn of(db_error: &'a DbError) -> Self {
+        // The patterns name all fields of a variant, so a field that no
+        // accessor reads must be ignored explicitly.
+        match db_error {
+            DbError::Unavailable {
+                consistency,
+                required,
+                alive,
+            } => Self {
+                consistency: Some(*consistency),
+                responses_received: Some(*alive),
+                responses_required: Some(*required),
+                ..Self::default()
+            },
+            DbError::ReadTimeout {
+                consistency,
+                received,
+                required,
+                data_present,
+            } => Self {
+                consistency: Some(*consistency),
+                responses_received: Some(*received),
+                responses_required: Some(*required),
+                data_present: Some(*data_present),
+                ..Self::default()
+            },
+            DbError::WriteTimeout {
+                consistency,
+                received,
+                required,
+                write_type,
+            } => Self {
+                consistency: Some(*consistency),
+                responses_received: Some(*received),
+                responses_required: Some(*required),
+                write_type: Some(write_type),
+                ..Self::default()
+            },
+            DbError::ReadFailure {
+                consistency,
+                received,
+                required,
+                numfailures,
+                data_present,
+            } => Self {
+                consistency: Some(*consistency),
+                responses_received: Some(*received),
+                responses_required: Some(*required),
+                num_failures: Some(*numfailures),
+                data_present: Some(*data_present),
+                ..Self::default()
+            },
+            DbError::WriteFailure {
+                consistency,
+                received,
+                required,
+                numfailures,
+                write_type,
+            } => Self {
+                consistency: Some(*consistency),
+                responses_received: Some(*received),
+                responses_required: Some(*required),
+                num_failures: Some(*numfailures),
+                write_type: Some(write_type),
+                ..Self::default()
+            },
+            DbError::AlreadyExists { keyspace, table } => Self {
+                keyspace: Some(keyspace),
+                table: Some(table),
+                ..Self::default()
+            },
+            DbError::FunctionFailure {
+                keyspace,
+                function,
+                arg_types,
+            } => Self {
+                keyspace: Some(keyspace),
+                function: Some(function),
+                arg_types: Some(arg_types),
+                ..Self::default()
+            },
+            // The C API has no accessor for the fields of these errors.
+            DbError::Unprepared { statement_id: _ }
+            | DbError::RateLimitReached {
+                op_type: _,
+                rejected_by_coordinator: _,
+            }
+            | DbError::Other(_)
+            | DbError::SyntaxError
+            | DbError::Invalid
+            | DbError::AuthenticationError
+            | DbError::Unauthorized
+            | DbError::ConfigError
+            | DbError::Overloaded
+            | DbError::IsBootstrapping
+            | DbError::TruncateError
+            | DbError::ServerError
+            | DbError::ProtocolError => Self::default(),
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+            _ => Self::default(),
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cass_error_result_free(
     error_result: CassOwnedSharedPtr<CassErrorResult, CConst>,
@@ -407,16 +542,10 @@ pub unsafe extern "C" fn cass_error_result_consistency(
         return CassConsistency::CASS_CONSISTENCY_UNKNOWN;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::Unavailable { consistency, .. }, _)
-            | RequestAttemptError::DbError(DbError::ReadTimeout { consistency, .. }, _)
-            | RequestAttemptError::DbError(DbError::WriteTimeout { consistency, .. }, _)
-            | RequestAttemptError::DbError(DbError::ReadFailure { consistency, .. }, _)
-            | RequestAttemptError::DbError(DbError::WriteFailure { consistency, .. }, _),
-        )) => CassConsistency::from(*consistency),
-        _ => CassConsistency::CASS_CONSISTENCY_UNKNOWN,
-    }
+    DbErrorDetails::of_result(error_result).consistency.map_or(
+        CassConsistency::CASS_CONSISTENCY_UNKNOWN,
+        CassConsistency::from,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -430,23 +559,9 @@ pub unsafe extern "C" fn cass_error_result_responses_received(
         return -1;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(attempt_error)) => {
-            match attempt_error {
-                RequestAttemptError::DbError(DbError::Unavailable { alive, .. }, _) => *alive,
-                RequestAttemptError::DbError(DbError::ReadTimeout { received, .. }, _) => *received,
-                RequestAttemptError::DbError(DbError::WriteTimeout { received, .. }, _) => {
-                    *received
-                }
-                RequestAttemptError::DbError(DbError::ReadFailure { received, .. }, _) => *received,
-                RequestAttemptError::DbError(DbError::WriteFailure { received, .. }, _) => {
-                    *received
-                }
-                _ => -1,
-            }
-        }
-        _ => -1,
-    }
+    DbErrorDetails::of_result(error_result)
+        .responses_received
+        .unwrap_or(-1)
 }
 
 #[unsafe(no_mangle)]
@@ -460,23 +575,9 @@ pub unsafe extern "C" fn cass_error_result_responses_required(
         return -1;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(attempt_error)) => {
-            match attempt_error {
-                RequestAttemptError::DbError(DbError::Unavailable { required, .. }, _) => *required,
-                RequestAttemptError::DbError(DbError::ReadTimeout { required, .. }, _) => *required,
-                RequestAttemptError::DbError(DbError::WriteTimeout { required, .. }, _) => {
-                    *required
-                }
-                RequestAttemptError::DbError(DbError::ReadFailure { required, .. }, _) => *required,
-                RequestAttemptError::DbError(DbError::WriteFailure { required, .. }, _) => {
-                    *required
-                }
-                _ => -1,
-            }
-        }
-        _ => -1,
-    }
+    DbErrorDetails::of_result(error_result)
+        .responses_required
+        .unwrap_or(-1)
 }
 
 #[unsafe(no_mangle)]
@@ -488,15 +589,9 @@ pub unsafe extern "C" fn cass_error_result_num_failures(
         return -1;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::ReadFailure { numfailures, .. }, _),
-        )) => *numfailures,
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::WriteFailure { numfailures, .. }, _),
-        )) => *numfailures,
-        _ => -1,
-    }
+    DbErrorDetails::of_result(error_result)
+        .num_failures
+        .unwrap_or(-1)
 }
 
 #[unsafe(no_mangle)]
@@ -508,26 +603,9 @@ pub unsafe extern "C" fn cass_error_result_data_present(
         return cass_false;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::ReadTimeout { data_present, .. }, _),
-        )) => {
-            if *data_present {
-                cass_true
-            } else {
-                cass_false
-            }
-        }
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::ReadFailure { data_present, .. }, _),
-        )) => {
-            if *data_present {
-                cass_true
-            } else {
-                cass_false
-            }
-        }
-        _ => cass_false,
+    match DbErrorDetails::of_result(error_result).data_present {
+        Some(true) => cass_true,
+        Some(false) | None => cass_false,
     }
 }
 
@@ -540,15 +618,9 @@ pub unsafe extern "C" fn cass_error_result_write_type(
         return CassWriteType::CASS_WRITE_TYPE_UNKNOWN;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::WriteTimeout { write_type, .. }, _),
-        )) => CassWriteType::from(write_type),
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::WriteFailure { write_type, .. }, _),
-        )) => CassWriteType::from(write_type),
-        _ => CassWriteType::CASS_WRITE_TYPE_UNKNOWN,
-    }
+    DbErrorDetails::of_result(error_result)
+        .write_type
+        .map_or(CassWriteType::CASS_WRITE_TYPE_UNKNOWN, CassWriteType::from)
 }
 
 #[unsafe(no_mangle)]
@@ -562,20 +634,12 @@ pub unsafe extern "C" fn cass_error_result_keyspace(
         return CassError::CASS_ERROR_LIB_BAD_PARAMS;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::AlreadyExists { keyspace, .. }, _),
-        )) => {
-            unsafe { write_str_to_c(keyspace.as_str(), c_keyspace, c_keyspace_len) };
+    match DbErrorDetails::of_result(error_result).keyspace {
+        Some(keyspace) => {
+            unsafe { write_str_to_c(keyspace, c_keyspace, c_keyspace_len) };
             CassError::CASS_OK
         }
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::FunctionFailure { keyspace, .. }, _),
-        )) => {
-            unsafe { write_str_to_c(keyspace.as_str(), c_keyspace, c_keyspace_len) };
-            CassError::CASS_OK
-        }
-        _ => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
+        None => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
     }
 }
 
@@ -590,14 +654,12 @@ pub unsafe extern "C" fn cass_error_result_table(
         return CassError::CASS_ERROR_LIB_BAD_PARAMS;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::AlreadyExists { table, .. }, _),
-        )) => {
-            unsafe { write_str_to_c(table.as_str(), c_table, c_table_len) };
+    match DbErrorDetails::of_result(error_result).table {
+        Some(table) => {
+            unsafe { write_str_to_c(table, c_table, c_table_len) };
             CassError::CASS_OK
         }
-        _ => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
+        None => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
     }
 }
 
@@ -612,14 +674,12 @@ pub unsafe extern "C" fn cass_error_result_function(
         return CassError::CASS_ERROR_LIB_BAD_PARAMS;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::FunctionFailure { function, .. }, _),
-        )) => {
-            unsafe { write_str_to_c(function.as_str(), c_function, c_function_len) };
+    match DbErrorDetails::of_result(error_result).function {
+        Some(function) => {
+            unsafe { write_str_to_c(function, c_function, c_function_len) };
             CassError::CASS_OK
         }
-        _ => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
+        None => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
     }
 }
 
@@ -632,12 +692,9 @@ pub unsafe extern "C" fn cass_error_num_arg_types(
         return 0;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::FunctionFailure { arg_types, .. }, _),
-        )) => arg_types.len() as size_t,
-        _ => 0,
-    }
+    DbErrorDetails::of_result(error_result)
+        .arg_types
+        .map_or(0, |arg_types| arg_types.len() as size_t)
 }
 
 #[unsafe(no_mangle)]
@@ -652,10 +709,8 @@ pub unsafe extern "C" fn cass_error_result_arg_type(
         return CassError::CASS_ERROR_LIB_BAD_PARAMS;
     };
 
-    match error_result {
-        CassErrorResult::Execution(ExecutionError::LastAttemptError(
-            RequestAttemptError::DbError(DbError::FunctionFailure { arg_types, .. }, _),
-        )) => {
+    match DbErrorDetails::of_result(error_result).arg_types {
+        Some(arg_types) => {
             if index >= arg_types.len() as size_t {
                 return CassError::CASS_ERROR_LIB_INDEX_OUT_OF_BOUNDS;
             }
@@ -668,7 +723,7 @@ pub unsafe extern "C" fn cass_error_result_arg_type(
             };
             CassError::CASS_OK
         }
-        _ => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
+        None => CassError::CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE,
     }
 }
 
