@@ -1,4 +1,15 @@
 #![allow(clippy::missing_safety_doc)]
+// Nightly-only check: every match on a `#[non_exhaustive]` enum of the Rust
+// Driver must name all known variants. Run it with `make check-nightly-lints`.
+// The lint checks only a `match` expression, and only if the match names at
+// least one variant of the enum. For example, it does not check a match whose
+// only error arm is `Err(_)` or `Err(e)`. It also does not check `matches!()`,
+// `if let`, `while let` or `let ... else`.
+#![cfg_attr(
+    nightly_lints,
+    feature(non_exhaustive_omitted_patterns_lint),
+    deny(non_exhaustive_omitted_patterns)
+)]
 
 use crate::logging::Logger;
 use crate::logging::stderr_log_callback;
