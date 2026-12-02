@@ -19,6 +19,12 @@ pub(crate) trait ToCassError {
     fn to_cass_error(&self) -> CassError;
 }
 
+/// Gives the server error that a driver error holds, if any. The
+/// `cass_error_result_*` accessors read the details of this server error.
+trait DbErrorSource {
+    fn db_error(&self) -> Option<&DbError>;
+}
+
 impl ToCassError for CassErrorResult {
     fn to_cass_error(&self) -> CassError {
         match self {
@@ -37,6 +43,16 @@ impl ToCassError for CassErrorResult {
     }
 }
 
+impl DbErrorSource for CassErrorResult {
+    fn db_error(&self) -> Option<&DbError> {
+        match self {
+            CassErrorResult::Execution(execution_error) => execution_error.db_error(),
+            CassErrorResult::ResultMetadataLazyDeserialization(_)
+            | CassErrorResult::Deserialization(_) => None,
+        }
+    }
+}
+
 impl ToCassError for ExecutionError {
     fn to_cass_error(&self) -> CassError {
         match self {
@@ -51,6 +67,27 @@ impl ToCassError for ExecutionError {
             ExecutionError::SchemaAgreementError(_) => CassError::CASS_ERROR_LIB_INVALID_STATE,
             // ExecutionError is non_exhaustive
             _ => CassError::CASS_ERROR_LAST_ENTRY,
+        }
+    }
+}
+
+impl DbErrorSource for ExecutionError {
+    fn db_error(&self) -> Option<&DbError> {
+        match self {
+            ExecutionError::LastAttemptError(e) => e.db_error(),
+            // `to_cass_error()` can give the code of a server error that these
+            // errors hold, but the accessors give their defaults for them.
+            ExecutionError::MetadataError(_) | ExecutionError::PrepareError(_) => None,
+            // `to_cass_error()` gives a client-side code for these errors,
+            // also when they hold a server error.
+            ExecutionError::BadQuery(_)
+            | ExecutionError::RequestTimeout(_)
+            | ExecutionError::EmptyPlan
+            | ExecutionError::ConnectionPoolError(_)
+            | ExecutionError::UseKeyspaceError(_)
+            | ExecutionError::SchemaAgreementError(_) => None,
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+            _ => None,
         }
     }
 }
@@ -106,6 +143,29 @@ impl ToCassError for RequestAttemptError {
 
             // RequestAttemptError is non_exhaustive.
             _ => CassError::CASS_ERROR_LAST_ENTRY,
+        }
+    }
+}
+
+impl DbErrorSource for RequestAttemptError {
+    fn db_error(&self) -> Option<&DbError> {
+        match self {
+            RequestAttemptError::DbError(db_error, _) => Some(db_error),
+            // These errors hold no decoded server error, also when the server
+            // sent an ERROR response (for example, `CqlErrorParseError`).
+            RequestAttemptError::SerializationError(_)
+            | RequestAttemptError::CqlRequestSerialization(_)
+            | RequestAttemptError::UnableToAllocStreamId
+            | RequestAttemptError::BrokenConnectionError(_)
+            | RequestAttemptError::BodyExtensionsParseError(_)
+            | RequestAttemptError::CqlResultParseError(_)
+            | RequestAttemptError::CqlErrorParseError(_)
+            | RequestAttemptError::UnexpectedResponse(_)
+            | RequestAttemptError::RepreparedIdChanged { .. }
+            | RequestAttemptError::RepreparedIdMissingInBatch
+            | RequestAttemptError::NonfinishedPagingState => None,
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+            _ => None,
         }
     }
 }
@@ -407,12 +467,7 @@ struct DbErrorDetails<'a> {
 impl<'a> DbErrorDetails<'a> {
     /// The details of the server error of the last attempt.
     fn of_result(error_result: &'a CassErrorResult) -> Self {
-        match error_result {
-            CassErrorResult::Execution(ExecutionError::LastAttemptError(
-                RequestAttemptError::DbError(db_error, _),
-            )) => Self::of(db_error),
-            _ => Self::default(),
-        }
+        error_result.db_error().map(Self::of).unwrap_or_default()
     }
 
     fn of(db_error: &'a DbError) -> Self {
