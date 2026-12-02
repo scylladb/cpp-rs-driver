@@ -19,14 +19,24 @@ pub(crate) trait ToCassError {
     fn to_cass_error(&self) -> CassError;
 }
 
-/// Gives the server error that a driver error holds, if any. The
-/// `cass_error_result_*` accessors read the details of this server error.
+/// Gives the server error that a driver error holds, if any.
+///
+/// Each implementation follows the same path as `to_cass_error()` of its
+/// type: if `to_cass_error()` gives the code of a server error, `db_error()`
+/// gives this server error. `cass_error_result_code()` and the
+/// `cass_error_result_*` accessors both use it, so the code and the details
+/// of an error result come from the same server error.
 trait DbErrorSource {
     fn db_error(&self) -> Option<&DbError>;
 }
 
 impl ToCassError for CassErrorResult {
     fn to_cass_error(&self) -> CassError {
+        // The accessors read the details of this server error.
+        if let Some(db_error) = self.db_error() {
+            return db_error.to_cass_error();
+        }
+
         match self {
             CassErrorResult::Execution(execution_error) => execution_error.to_cass_error(),
 
@@ -74,10 +84,9 @@ impl ToCassError for ExecutionError {
 impl DbErrorSource for ExecutionError {
     fn db_error(&self) -> Option<&DbError> {
         match self {
+            ExecutionError::MetadataError(e) => e.db_error(),
+            ExecutionError::PrepareError(e) => e.db_error(),
             ExecutionError::LastAttemptError(e) => e.db_error(),
-            // `to_cass_error()` can give the code of a server error that these
-            // errors hold, but the accessors give their defaults for them.
-            ExecutionError::MetadataError(_) | ExecutionError::PrepareError(_) => None,
             // `to_cass_error()` gives a client-side code for these errors,
             // also when they hold a server error.
             ExecutionError::BadQuery(_)
@@ -109,6 +118,19 @@ impl ToCassError for PrepareError {
 
             // PrepareError is non_exhaustive
             _ => CassError::CASS_ERROR_LAST_ENTRY,
+        }
+    }
+}
+
+impl DbErrorSource for PrepareError {
+    fn db_error(&self) -> Option<&DbError> {
+        match self {
+            PrepareError::AllAttemptsFailed { first_attempt } => first_attempt.db_error(),
+            PrepareError::ConnectionPoolError(_) | PrepareError::PreparedStatementIdsMismatch => {
+                None
+            }
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+            _ => None,
         }
     }
 }
@@ -279,6 +301,29 @@ impl ToCassError for MetadataError {
     }
 }
 
+impl DbErrorSource for MetadataError {
+    fn db_error(&self) -> Option<&DbError> {
+        match self {
+            MetadataError::FetchError(e) => match &e.error {
+                MetadataFetchErrorKind::PrepareError(e) => e.db_error(),
+                MetadataFetchErrorKind::NextRowError(e) => e.db_error(),
+                MetadataFetchErrorKind::InvalidColumnType(_)
+                | MetadataFetchErrorKind::SerializationError(_) => None,
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+                _ => None,
+            },
+            MetadataError::ConnectionPoolError(_)
+            | MetadataError::Keyspaces(_)
+            | MetadataError::Peers(_)
+            | MetadataError::Tables(_)
+            | MetadataError::Udts(_)
+            | MetadataError::ClientRoutes(_) => None,
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+            _ => None,
+        }
+    }
+}
+
 impl ToCassError for NextRowError {
     fn to_cass_error(&self) -> CassError {
         match self {
@@ -309,6 +354,31 @@ impl ToCassError for NextRowError {
             NextRowError::RowDeserializationError(_) => CassError::CASS_ERROR_LIB_INVALID_DATA,
             // non_exhaustive
             _ => CassError::CASS_ERROR_LAST_ENTRY,
+        }
+    }
+}
+
+impl DbErrorSource for NextRowError {
+    fn db_error(&self) -> Option<&DbError> {
+        match self {
+            NextRowError::NextPageError(next_page_error) => match next_page_error {
+                scylla::errors::NextPageError::RequestFailure(e) => match e {
+                    RequestError::LastAttemptError(e) => e.db_error(),
+                    RequestError::EmptyPlan
+                    | RequestError::ConnectionPoolError(_)
+                    | RequestError::RequestTimeout(_) => None,
+                    // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+                    _ => None,
+                },
+                scylla::errors::NextPageError::PartitionKeyError(_)
+                | scylla::errors::NextPageError::ResultMetadataParseError(_)
+                | scylla::errors::NextPageError::TypeCheckError(_) => None,
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+                _ => None,
+            },
+            NextRowError::RowDeserializationError(_) => None,
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
+            _ => None,
         }
     }
 }
@@ -459,7 +529,7 @@ struct DbErrorDetails<'a> {
 }
 
 impl<'a> DbErrorDetails<'a> {
-    /// The details of the server error of the last attempt.
+    /// The details of the server error that gives the code of the error result.
     fn of_result(error_result: &'a CassErrorResult) -> Self {
         error_result.db_error().map(Self::of).unwrap_or_default()
     }
@@ -971,14 +1041,37 @@ mod tests {
                 cass_error_result_code(ptr()),
                 CassError::CASS_ERROR_SERVER_READ_TIMEOUT
             );
-            // Wrong: the code comes from the `ReadTimeout`, but the details do not.
             assert_eq!(
                 cass_error_result_consistency(ptr()),
-                CassConsistency::CASS_CONSISTENCY_UNKNOWN
+                CassConsistency::CASS_CONSISTENCY_LOCAL_QUORUM
             );
-            assert_eq!(cass_error_result_responses_received(ptr()), -1);
-            assert_eq!(cass_error_result_responses_required(ptr()), -1);
+            assert_eq!(cass_error_result_responses_received(ptr()), 1);
+            assert_eq!(cass_error_result_responses_required(ptr()), 2);
+            assert_eq!(cass_error_result_data_present(ptr()), cass_false);
         }
+    }
+
+    #[test]
+    fn test_db_error_of_metadata_query_gives_code_and_details() {
+        // A test cannot build `MetadataError::FetchError`, so the test checks
+        // the `NextRowError` of a metadata query that it holds.
+        let read_timeout = DbError::ReadTimeout {
+            consistency: Consistency::One,
+            received: 0,
+            required: 1,
+            data_present: false,
+        };
+        let error = NextRowError::NextPageError(NextPageError::RequestFailure(
+            RequestError::LastAttemptError(RequestAttemptError::DbError(
+                read_timeout.clone(),
+                "reason".to_owned(),
+            )),
+        ));
+        assert_eq!(error.db_error(), Some(&read_timeout));
+        assert_eq!(
+            error.to_cass_error(),
+            CassError::CASS_ERROR_SERVER_READ_TIMEOUT
+        );
     }
 
     #[test]
