@@ -4,10 +4,7 @@ SPACE := ${EMPTY} ${EMPTY}
 
 SHELL := bash
 .SHELLFLAGS := -ec
-ifeq ($(OS),Windows_NT)
-    SHELL := pwsh.exe
-    .SHELLFLAGS := -NoProfile -Command $$ErrorActionPreference = 'Stop';
-endif
+# Keep one fail-fast recipe shell; Windows tools run through explicit pwsh calls.
 
 UNAME_S := $(shell uname -s)
 ifeq ($(OS),Windows_NT)
@@ -201,6 +198,15 @@ FULL_RUSTFLAGS := --cfg scylla_unstable --cfg cpp_integration_testing
 
 CURRENT_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 BUILD_DIR := $(CURRENT_DIR)build
+STATIC_BUILD_DIR ?= $(CURRENT_DIR)build-static
+STATIC_BUILD_CMAKE_FLAGS := -DCASS_BUILD_INTEGRATION_TESTS=ON -DCASS_USE_STATIC_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+STATIC_INTEGRATION_TEST_TARGET := cassandra-integration-tests
+ifeq ($(OS_TYPE),windows)
+STATIC_DRIVER_COPY_TARGET := scylladb_static.lib_copy
+else
+STATIC_DRIVER_COPY_TARGET := libscylladb_static.a_copy
+endif
+STATIC_DRIVER_BUILD_TARGETS := scylladb_staticlib_target $(STATIC_DRIVER_COPY_TARGET)
 INTEGRATION_TEST_BIN := ${BUILD_DIR}/cassandra-integration-tests
 CMAKE_FLAGS ?=
 CMAKE_BUILD_TYPE ?= Release
@@ -221,7 +227,7 @@ else
 endif
 
 clean:
-	rm -rf "${BUILD_DIR}"
+	rm -rf "${BUILD_DIR}" "${STATIC_BUILD_DIR}"
 
 update-apt-cache-if-needed:
 	@# It searches for a file that is at most one day old.
@@ -287,6 +293,31 @@ build-integration-test-bin-if-missing:
 	@mkdir "${BUILD_DIR}" >/dev/null 2>&1 || true
 	@cd "${BUILD_DIR}"
 	cmake -DCASS_BUILD_INTEGRATION_TESTS=ON -DCMAKE_BUILD_TYPE=Release .. && (make -j 4 || make)
+
+.configure-static-build-dir:
+ifeq ($(OS_TYPE),windows)
+	$(MAKE) .package-build-prepare-windows
+	cmake -S . -B "$(STATIC_BUILD_DIR)" -G "Visual Studio 17 2022" -A x64 $(STATIC_BUILD_CMAKE_FLAGS) -DOPENSSL_VERSION=$(OPENSSL_WIN_VERSION)
+else
+	cmake -S . -B "$(STATIC_BUILD_DIR)" $(STATIC_BUILD_CMAKE_FLAGS)
+endif
+
+# Keep the cargo archive and its top-level copy as explicit build steps.
+# The integration executable consumes the copied archive through scylladb_static.
+build-static-driver: .configure-static-build-dir
+ifeq ($(OS_TYPE),windows)
+	@pwsh -NoProfile -File "$(CURRENT_DIR)cmake/Build-Windows.ps1" -BuildDirectory "$(STATIC_BUILD_DIR)" -Configuration Release -Targets "scylladb_staticlib_target;$(STATIC_DRIVER_COPY_TARGET)"
+else
+	cmake --build "$(STATIC_BUILD_DIR)" --target $(STATIC_DRIVER_BUILD_TARGETS)
+endif
+
+build-static-integration-test-bin: build-static-driver
+ifeq ($(OS_TYPE),windows)
+	@pwsh -NoProfile -File "$(CURRENT_DIR)cmake/Build-Windows.ps1" -BuildDirectory "$(STATIC_BUILD_DIR)" -Configuration Release -Targets "$(STATIC_INTEGRATION_TEST_TARGET)" -ListIntegrationTests
+else
+	cmake --build "$(STATIC_BUILD_DIR)" --target $(STATIC_INTEGRATION_TEST_TARGET)
+	"$(STATIC_BUILD_DIR)/cassandra-integration-tests" --gtest_list_tests > /dev/null
+endif
 
 # =============================================================================
 # OpenSSL 3.0 Compatibility Verification
@@ -409,14 +440,14 @@ endif
 
 build-driver: .package-configure
 ifeq ($(OS_TYPE),windows)
-	@pwsh -NoProfile -Command "$$opensslVersion = ((Select-String -Path 'build\\CMakeCache.txt' -Pattern '^OPENSSL_VERSION:STRING=' | Select-Object -First 1).Line -split '=', 2)[1]; $$opensslTarget = \"openssl-$${opensslVersion}-library\"; cmake --build build --config $(CMAKE_BUILD_TYPE) --target $$opensslTarget; $$env:OPENSSL_DIR = (Resolve-Path 'build\\libs\\openssl').Path; $$env:OPENSSL_INCLUDE_DIR = \"$$env:OPENSSL_DIR\\include\"; $$env:OPENSSL_LIB_DIR = \"$$env:OPENSSL_DIR\\lib\"; cmake --build build --config $(CMAKE_BUILD_TYPE)"
+	@pwsh -NoProfile -File "$(CURRENT_DIR)cmake/Build-Windows.ps1" -BuildDirectory "$(BUILD_DIR)" -Configuration "$(CMAKE_BUILD_TYPE)"
 else
 	cmake --build build --config $(CMAKE_BUILD_TYPE)
 endif
 
 build-package: build-driver
 ifeq ($(OS_TYPE),windows)
-	@pwsh -NoProfile -Command "Push-Location build; foreach ($$gen in '$(CPACK_GENERATORS)'.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) { cpack -G $$gen -C $(CMAKE_BUILD_TYPE) }; Pop-Location"
+	@pwsh -NoProfile -Command "Push-Location build; foreach (\$$gen in '$(CPACK_GENERATORS)'.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) { cpack -G \$$gen -C $(CMAKE_BUILD_TYPE); if (\$$LASTEXITCODE -ne 0) { exit \$$LASTEXITCODE } }; Pop-Location"
 else
 	@cd build
 	for gen in $(CPACK_GENERATORS); do
@@ -863,14 +894,14 @@ run-examples-scylla: build-examples
 .windows-setup-wix:
 ifeq ($(OS_TYPE),windows)
 	@pwsh -NoProfile -Command " \
-		$$wixPath = 'C:\\Program Files (x86)\\WiX Toolset v3.11\\bin'; \
-		if (Test-Path $$wixPath) { \
-			$$currentPath = [Environment]::GetEnvironmentVariable('PATH', 'Process'); \
-			if ($$currentPath -notlike \"*$$wixPath*\") { \
-				[Environment]::SetEnvironmentVariable('PATH', \"$$wixPath;$$currentPath\", 'Process'); \
+		\$$wixPath = 'C:\\Program Files (x86)\\WiX Toolset v3.11\\bin'; \
+		if (Test-Path \$$wixPath) { \
+			\$$currentPath = [Environment]::GetEnvironmentVariable('PATH', 'Process'); \
+			if (\$$currentPath -notlike \"*\$$wixPath*\") { \
+				[Environment]::SetEnvironmentVariable('PATH', \"\$$wixPath;\$$currentPath\", 'Process'); \
 			}; \
-			if ($$env:GITHUB_PATH) { \
-				Add-Content -Path $$env:GITHUB_PATH -Value $$wixPath; \
+			if (\$$env:GITHUB_PATH) { \
+				Add-Content -Path \$$env:GITHUB_PATH -Value \$$wixPath; \
 			} \
 		}"
 endif
@@ -897,23 +928,26 @@ define MAYBE_SUDO
 endef
 
 SMOKE_TEST_DIR := packaging/smoke-test-app
+SMOKE_TEST_BUILD_DYNAMIC ?= ON
+SMOKE_TEST_BUILD_STATIC ?= OFF
+SMOKE_TEST_MAKE = $(MAKE) -C $(SMOKE_TEST_DIR) BUILD_TYPE=$(CMAKE_BUILD_TYPE) SCYLLA_SMOKE_BUILD_DYNAMIC=$(SMOKE_TEST_BUILD_DYNAMIC) SCYLLA_SMOKE_BUILD_STATIC=$(SMOKE_TEST_BUILD_STATIC)
 
 # DEB package testing (Ubuntu/Debian)
 test-package-deb: build-package
 	@echo "=== Testing DEB packages ==="
 	$(MAYBE_SUDO)
 	$$SUDO rm -rf $(SMOKE_TEST_DIR)/build
-	$(MAKE) -C $(SMOKE_TEST_DIR) verify-driver-dev-deb
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-deb
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=DEB
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-deb
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) verify-driver-dev-deb
+	$(SMOKE_TEST_MAKE) remove-driver-dev-deb || true
+	$(SMOKE_TEST_MAKE) remove-driver-deb || true
+	$(SMOKE_TEST_MAKE) install-driver-dev-deb
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=DEB
+	$(SMOKE_TEST_MAKE) install-app-deb
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== DEB package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-deb || true
+	$(SMOKE_TEST_MAKE) remove-app-deb || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-deb || true
+	$(SMOKE_TEST_MAKE) remove-driver-deb || true
 
 # RPM package testing (runs in Fedora container for compatibility)
 test-package-rpm: build-package
@@ -929,10 +963,10 @@ test-package-rpm: build-package
 		bash -c ' \
 			set -euo pipefail; \
 			dnf -y install make cmake gcc-c++ findutils rpm-build zlib-devel createrepo_c; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) verify-driver-dev-rpm; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-rpm || true; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-rpm || true; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-rpm; \
+			$(SMOKE_TEST_MAKE) verify-driver-dev-rpm; \
+			$(SMOKE_TEST_MAKE) remove-driver-dev-rpm || true; \
+			$(SMOKE_TEST_MAKE) remove-driver-rpm || true; \
+			$(SMOKE_TEST_MAKE) install-driver-dev-rpm; \
 			pc_file=$$(find /usr -name "scylladb.pc" 2>/dev/null | head -1); \
 			if [ -n "$$pc_file" ]; then \
 				pc_dir=$$(dirname "$$pc_file"); \
@@ -942,14 +976,9 @@ test-package-rpm: build-package
 			if [ -n "$$lib_dir" ]; then \
 				export LD_LIBRARY_PATH="$${lib_dir}:$${LD_LIBRARY_PATH:-}"; \
 			fi; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=RPM; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) install-app-rpm; \
-			smoke_bin=$$(find /usr -name "scylla-cpp-driver-smoke-test" -type f 2>/dev/null | head -1); \
-			if [ -z "$$smoke_bin" ]; then \
-				echo "ERROR: smoke-test binary not found"; \
-				exit 1; \
-			fi; \
-			"$$smoke_bin" 127.0.0.1 \
+			$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=RPM; \
+			$(SMOKE_TEST_MAKE) install-app-rpm; \
+			$(SMOKE_TEST_MAKE) test-app-package SCYLLA_HOST=127.0.0.1 SKIP_DOCKER_COMPOSE=1 \
 		'
 	@echo "=== RPM package test completed successfully ==="
 	docker compose -f $(SMOKE_TEST_DIR)/docker-compose.yml down --remove-orphans || true
@@ -964,52 +993,52 @@ test-package-rpm-native: build-package
 	$(MAYBE_SUDO)
 	$$SUDO rm -rf $(SMOKE_TEST_DIR)/build
 	dnf -y install createrepo_c
-	$(MAKE) -C $(SMOKE_TEST_DIR) verify-driver-dev-rpm
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-rpm
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=RPM
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-rpm
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package SCYLLA_HOST=$(SCYLLA_HOST) SKIP_DOCKER_COMPOSE=$(SKIP_DOCKER_COMPOSE)
+	$(SMOKE_TEST_MAKE) verify-driver-dev-rpm
+	$(SMOKE_TEST_MAKE) remove-driver-dev-rpm || true
+	$(SMOKE_TEST_MAKE) remove-driver-rpm || true
+	$(SMOKE_TEST_MAKE) install-driver-dev-rpm
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=RPM
+	$(SMOKE_TEST_MAKE) install-app-rpm
+	$(SMOKE_TEST_MAKE) test-app-package SCYLLA_HOST=$(SCYLLA_HOST) SKIP_DOCKER_COMPOSE=$(SKIP_DOCKER_COMPOSE)
 	@echo "=== RPM package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-rpm || true
+	$(SMOKE_TEST_MAKE) remove-app-rpm || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-rpm || true
+	$(SMOKE_TEST_MAKE) remove-driver-rpm || true
 
 # macOS PKG package testing
 test-package-pkg: build-package
 	@echo "=== Testing PKG packages ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-pkg
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-pkg
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=productbuild
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-pkg
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) install-driver-dev-pkg
+	$(SMOKE_TEST_MAKE) install-driver-pkg
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=productbuild
+	$(SMOKE_TEST_MAKE) install-app-pkg
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== PKG package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-pkg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-pkg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-pkg || true
+	$(SMOKE_TEST_MAKE) remove-app-pkg || true
+	$(SMOKE_TEST_MAKE) remove-driver-pkg || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-pkg || true
 
 # macOS DMG package testing
 test-package-dmg: build-package
 	@echo "=== Testing DMG packages ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-dmg
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dmg
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=DragNDrop
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-dmg
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) install-driver-dev-dmg
+	$(SMOKE_TEST_MAKE) install-driver-dmg
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=DragNDrop
+	$(SMOKE_TEST_MAKE) install-app-dmg
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== DMG package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-dmg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dmg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-dmg || true
+	$(SMOKE_TEST_MAKE) remove-app-dmg || true
+	$(SMOKE_TEST_MAKE) remove-driver-dmg || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-dmg || true
 
 # Windows MSI package testing
 test-package-msi: .windows-setup-wix build-package
 	@echo "=== Testing MSI packages ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) install-driver-dev
+	$(SMOKE_TEST_MAKE) install-driver
+	$(SMOKE_TEST_MAKE) build-package
+	$(SMOKE_TEST_MAKE) install-app
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== MSI package test completed successfully ==="
 
 # Combined Linux package testing (DEB + RPM)
@@ -1028,6 +1057,19 @@ test-package-macos:
 	$(MAYBE_SUDO)
 	$$SUDO rm -rf $(SMOKE_TEST_DIR)/build
 	$(MAKE) test-package-dmg
+
+# Explicit modes exercise the same installed-package verification and cleanup.
+# Static checks never configure or execute the dynamic smoke application.
+.PHONY: test-package-deb-dynamic-smoke test-package-deb-static-smoke
+.PHONY: test-package-rpm-native-dynamic-smoke test-package-rpm-native-static-smoke
+.PHONY: test-package-macos-dynamic-smoke test-package-macos-static-smoke
+.PHONY: test-package-windows-dynamic-smoke test-package-windows-static-smoke
+
+test-package-deb-dynamic-smoke test-package-rpm-native-dynamic-smoke test-package-macos-dynamic-smoke test-package-windows-dynamic-smoke:
+	$(MAKE) $(patsubst %-dynamic-smoke,%,$@) SMOKE_TEST_BUILD_DYNAMIC=ON SMOKE_TEST_BUILD_STATIC=OFF
+
+test-package-deb-static-smoke test-package-rpm-native-static-smoke test-package-macos-static-smoke test-package-windows-static-smoke:
+	$(MAKE) $(patsubst %-static-smoke,%,$@) SMOKE_TEST_BUILD_DYNAMIC=OFF SMOKE_TEST_BUILD_STATIC=ON
 
 # OS-specific default test-package target
 ifeq ($(OS_TYPE),macos)
