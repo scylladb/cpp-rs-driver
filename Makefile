@@ -4,10 +4,7 @@ SPACE := ${EMPTY} ${EMPTY}
 
 SHELL := bash
 .SHELLFLAGS := -ec
-ifeq ($(OS),Windows_NT)
-    SHELL := pwsh.exe
-    .SHELLFLAGS := -NoProfile -Command $$ErrorActionPreference = 'Stop';
-endif
+# Keep one fail-fast recipe shell; Windows tools run through explicit pwsh calls.
 
 UNAME_S := $(shell uname -s)
 ifeq ($(OS),Windows_NT)
@@ -409,14 +406,14 @@ endif
 
 build-driver: .package-configure
 ifeq ($(OS_TYPE),windows)
-	@pwsh -NoProfile -Command "$$opensslVersion = ((Select-String -Path 'build\\CMakeCache.txt' -Pattern '^OPENSSL_VERSION:STRING=' | Select-Object -First 1).Line -split '=', 2)[1]; $$opensslTarget = \"openssl-$${opensslVersion}-library\"; cmake --build build --config $(CMAKE_BUILD_TYPE) --target $$opensslTarget; $$env:OPENSSL_DIR = (Resolve-Path 'build\\libs\\openssl').Path; $$env:OPENSSL_INCLUDE_DIR = \"$$env:OPENSSL_DIR\\include\"; $$env:OPENSSL_LIB_DIR = \"$$env:OPENSSL_DIR\\lib\"; cmake --build build --config $(CMAKE_BUILD_TYPE)"
+	@pwsh -NoProfile -File "$(CURRENT_DIR)cmake/Build-Windows.ps1" -BuildDirectory "$(BUILD_DIR)" -Configuration "$(CMAKE_BUILD_TYPE)"
 else
 	cmake --build build --config $(CMAKE_BUILD_TYPE)
 endif
 
 build-package: build-driver
 ifeq ($(OS_TYPE),windows)
-	@pwsh -NoProfile -Command "Push-Location build; foreach ($$gen in '$(CPACK_GENERATORS)'.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) { cpack -G $$gen -C $(CMAKE_BUILD_TYPE) }; Pop-Location"
+	@pwsh -NoProfile -Command "Push-Location build; foreach (\$$gen in '$(CPACK_GENERATORS)'.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) { cpack -G \$$gen -C $(CMAKE_BUILD_TYPE); if (\$$LASTEXITCODE -ne 0) { exit \$$LASTEXITCODE } }; Pop-Location"
 else
 	@cd build
 	for gen in $(CPACK_GENERATORS); do
@@ -863,14 +860,14 @@ run-examples-scylla: build-examples
 .windows-setup-wix:
 ifeq ($(OS_TYPE),windows)
 	@pwsh -NoProfile -Command " \
-		$$wixPath = 'C:\\Program Files (x86)\\WiX Toolset v3.11\\bin'; \
-		if (Test-Path $$wixPath) { \
-			$$currentPath = [Environment]::GetEnvironmentVariable('PATH', 'Process'); \
-			if ($$currentPath -notlike \"*$$wixPath*\") { \
-				[Environment]::SetEnvironmentVariable('PATH', \"$$wixPath;$$currentPath\", 'Process'); \
+		\$$wixPath = 'C:\\Program Files (x86)\\WiX Toolset v3.11\\bin'; \
+		if (Test-Path \$$wixPath) { \
+			\$$currentPath = [Environment]::GetEnvironmentVariable('PATH', 'Process'); \
+			if (\$$currentPath -notlike \"*\$$wixPath*\") { \
+				[Environment]::SetEnvironmentVariable('PATH', \"\$$wixPath;\$$currentPath\", 'Process'); \
 			}; \
-			if ($$env:GITHUB_PATH) { \
-				Add-Content -Path $$env:GITHUB_PATH -Value $$wixPath; \
+			if (\$$env:GITHUB_PATH) { \
+				Add-Content -Path \$$env:GITHUB_PATH -Value \$$wixPath; \
 			} \
 		}"
 endif
