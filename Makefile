@@ -928,23 +928,24 @@ define MAYBE_SUDO
 endef
 
 SMOKE_TEST_DIR := packaging/smoke-test-app
+SMOKE_TEST_MAKE = $(MAKE) -C $(SMOKE_TEST_DIR)
 
 # DEB package testing (Ubuntu/Debian)
 test-package-deb: build-package
 	@echo "=== Testing DEB packages ==="
 	$(MAYBE_SUDO)
 	$$SUDO rm -rf $(SMOKE_TEST_DIR)/build
-	$(MAKE) -C $(SMOKE_TEST_DIR) verify-driver-dev-deb
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-deb
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=DEB
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-deb
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) verify-driver-dev-deb
+	$(SMOKE_TEST_MAKE) remove-driver-dev-deb || true
+	$(SMOKE_TEST_MAKE) remove-driver-deb || true
+	$(SMOKE_TEST_MAKE) install-driver-dev-deb
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=DEB
+	$(SMOKE_TEST_MAKE) install-app-deb
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== DEB package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-deb || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-deb || true
+	$(SMOKE_TEST_MAKE) remove-app-deb || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-deb || true
+	$(SMOKE_TEST_MAKE) remove-driver-deb || true
 
 # RPM package testing (runs in Fedora container for compatibility)
 test-package-rpm: build-package
@@ -960,10 +961,10 @@ test-package-rpm: build-package
 		bash -c ' \
 			set -euo pipefail; \
 			dnf -y install make cmake gcc-c++ findutils rpm-build zlib-devel createrepo_c; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) verify-driver-dev-rpm; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-rpm || true; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-rpm || true; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-rpm; \
+			$(SMOKE_TEST_MAKE) verify-driver-dev-rpm; \
+			$(SMOKE_TEST_MAKE) remove-driver-dev-rpm || true; \
+			$(SMOKE_TEST_MAKE) remove-driver-rpm || true; \
+			$(SMOKE_TEST_MAKE) install-driver-dev-rpm; \
 			pc_file=$$(find /usr -name "scylladb.pc" 2>/dev/null | head -1); \
 			if [ -n "$$pc_file" ]; then \
 				pc_dir=$$(dirname "$$pc_file"); \
@@ -973,8 +974,8 @@ test-package-rpm: build-package
 			if [ -n "$$lib_dir" ]; then \
 				export LD_LIBRARY_PATH="$${lib_dir}:$${LD_LIBRARY_PATH:-}"; \
 			fi; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=RPM; \
-			$(MAKE) -C $(SMOKE_TEST_DIR) install-app-rpm; \
+			$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=RPM; \
+			$(SMOKE_TEST_MAKE) install-app-rpm; \
 			smoke_bin=$$(find /usr -name "scylla-cpp-driver-smoke-test" -type f 2>/dev/null | head -1); \
 			if [ -z "$$smoke_bin" ]; then \
 				echo "ERROR: smoke-test binary not found"; \
@@ -995,52 +996,52 @@ test-package-rpm-native: build-package
 	$(MAYBE_SUDO)
 	$$SUDO rm -rf $(SMOKE_TEST_DIR)/build
 	dnf -y install createrepo_c
-	$(MAKE) -C $(SMOKE_TEST_DIR) verify-driver-dev-rpm
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-rpm
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=RPM
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-rpm
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package SCYLLA_HOST=$(SCYLLA_HOST) SKIP_DOCKER_COMPOSE=$(SKIP_DOCKER_COMPOSE)
+	$(SMOKE_TEST_MAKE) verify-driver-dev-rpm
+	$(SMOKE_TEST_MAKE) remove-driver-dev-rpm || true
+	$(SMOKE_TEST_MAKE) remove-driver-rpm || true
+	$(SMOKE_TEST_MAKE) install-driver-dev-rpm
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=RPM
+	$(SMOKE_TEST_MAKE) install-app-rpm
+	$(SMOKE_TEST_MAKE) test-app-package SCYLLA_HOST=$(SCYLLA_HOST) SKIP_DOCKER_COMPOSE=$(SKIP_DOCKER_COMPOSE)
 	@echo "=== RPM package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-rpm || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-rpm || true
+	$(SMOKE_TEST_MAKE) remove-app-rpm || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-rpm || true
+	$(SMOKE_TEST_MAKE) remove-driver-rpm || true
 
 # macOS PKG package testing
 test-package-pkg: build-package
 	@echo "=== Testing PKG packages ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-pkg
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-pkg
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=productbuild
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-pkg
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) install-driver-dev-pkg
+	$(SMOKE_TEST_MAKE) install-driver-pkg
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=productbuild
+	$(SMOKE_TEST_MAKE) install-app-pkg
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== PKG package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-pkg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-pkg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-pkg || true
+	$(SMOKE_TEST_MAKE) remove-app-pkg || true
+	$(SMOKE_TEST_MAKE) remove-driver-pkg || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-pkg || true
 
 # macOS DMG package testing
 test-package-dmg: build-package
 	@echo "=== Testing DMG packages ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev-dmg
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dmg
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package CPACK_GENERATORS=DragNDrop
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app-dmg
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) install-driver-dev-dmg
+	$(SMOKE_TEST_MAKE) install-driver-dmg
+	$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=DragNDrop
+	$(SMOKE_TEST_MAKE) install-app-dmg
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== DMG package test completed successfully ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-app-dmg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dmg || true
-	$(MAKE) -C $(SMOKE_TEST_DIR) remove-driver-dev-dmg || true
+	$(SMOKE_TEST_MAKE) remove-app-dmg || true
+	$(SMOKE_TEST_MAKE) remove-driver-dmg || true
+	$(SMOKE_TEST_MAKE) remove-driver-dev-dmg || true
 
 # Windows MSI package testing
 test-package-msi: .windows-setup-wix build-package
 	@echo "=== Testing MSI packages ==="
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver-dev
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-driver
-	$(MAKE) -C $(SMOKE_TEST_DIR) build-package
-	$(MAKE) -C $(SMOKE_TEST_DIR) install-app
-	$(MAKE) -C $(SMOKE_TEST_DIR) test-app-package
+	$(SMOKE_TEST_MAKE) install-driver-dev
+	$(SMOKE_TEST_MAKE) install-driver
+	$(SMOKE_TEST_MAKE) build-package
+	$(SMOKE_TEST_MAKE) install-app
+	$(SMOKE_TEST_MAKE) test-app-package
 	@echo "=== MSI package test completed successfully ==="
 
 # Combined Linux package testing (DEB + RPM)
