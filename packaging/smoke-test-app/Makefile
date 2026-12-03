@@ -498,6 +498,7 @@ test-app-package: .prepare-for-test
 		"$$smoke_bin" $(SCYLLA_HOST);\
 	else\
 		dc="";\
+		compose_file="${MAKEFILE_PATH}/docker-compose.yml";\
 		if docker compose version >/dev/null 2>&1; then\
 			dc="docker compose";\
 		elif command -v docker-compose >/dev/null 2>&1; then\
@@ -508,11 +509,17 @@ test-app-package: .prepare-for-test
 		fi;\
 		cleanup() {\
 			if [ -n "$$dc" ]; then\
-				sudo $$dc -f ${MAKEFILE_PATH}/docker-compose.yml down --remove-orphans;\
+				sudo $$dc -f "$$compose_file" down --remove-orphans >/dev/null 2>&1 || true;\
 			fi;\
 		};\
 		trap cleanup EXIT;\
-		sudo $$dc -f ${MAKEFILE_PATH}/docker-compose.yml up -d --wait;\
+		sudo $$dc -f "$$compose_file" up -d --wait || {\
+			startup_status=$$?;\
+			echo "Scylla cluster startup failed";\
+			sudo $$dc -f "$$compose_file" ps || true;\
+			sudo $$dc -f "$$compose_file" logs --tail=200 scylla || true;\
+			exit "$$startup_status";\
+		};\
 		"$$smoke_bin" $(SCYLLA_HOST);\
 	fi
 endif
