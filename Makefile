@@ -928,7 +928,9 @@ define MAYBE_SUDO
 endef
 
 SMOKE_TEST_DIR := packaging/smoke-test-app
-SMOKE_TEST_MAKE = $(MAKE) -C $(SMOKE_TEST_DIR)
+SMOKE_TEST_BUILD_DYNAMIC ?= ON
+SMOKE_TEST_BUILD_STATIC ?= OFF
+SMOKE_TEST_MAKE = $(MAKE) -C $(SMOKE_TEST_DIR) BUILD_TYPE=$(CMAKE_BUILD_TYPE) SCYLLA_SMOKE_BUILD_DYNAMIC=$(SMOKE_TEST_BUILD_DYNAMIC) SCYLLA_SMOKE_BUILD_STATIC=$(SMOKE_TEST_BUILD_STATIC)
 
 # DEB package testing (Ubuntu/Debian)
 test-package-deb: build-package
@@ -976,12 +978,7 @@ test-package-rpm: build-package
 			fi; \
 			$(SMOKE_TEST_MAKE) build-package CPACK_GENERATORS=RPM; \
 			$(SMOKE_TEST_MAKE) install-app-rpm; \
-			smoke_bin=$$(find /usr -name "scylla-cpp-driver-smoke-test" -type f 2>/dev/null | head -1); \
-			if [ -z "$$smoke_bin" ]; then \
-				echo "ERROR: smoke-test binary not found"; \
-				exit 1; \
-			fi; \
-			"$$smoke_bin" 127.0.0.1 \
+			$(SMOKE_TEST_MAKE) test-app-package SCYLLA_HOST=127.0.0.1 SKIP_DOCKER_COMPOSE=1 \
 		'
 	@echo "=== RPM package test completed successfully ==="
 	docker compose -f $(SMOKE_TEST_DIR)/docker-compose.yml down --remove-orphans || true
@@ -1060,6 +1057,19 @@ test-package-macos:
 	$(MAYBE_SUDO)
 	$$SUDO rm -rf $(SMOKE_TEST_DIR)/build
 	$(MAKE) test-package-dmg
+
+# Explicit modes exercise the same installed-package verification and cleanup.
+# Static checks never configure or execute the dynamic smoke application.
+.PHONY: test-package-deb-dynamic-smoke test-package-deb-static-smoke
+.PHONY: test-package-rpm-native-dynamic-smoke test-package-rpm-native-static-smoke
+.PHONY: test-package-macos-dynamic-smoke test-package-macos-static-smoke
+.PHONY: test-package-windows-dynamic-smoke test-package-windows-static-smoke
+
+test-package-deb-dynamic-smoke test-package-rpm-native-dynamic-smoke test-package-macos-dynamic-smoke test-package-windows-dynamic-smoke:
+	$(MAKE) $(patsubst %-dynamic-smoke,%,$@) SMOKE_TEST_BUILD_DYNAMIC=ON SMOKE_TEST_BUILD_STATIC=OFF
+
+test-package-deb-static-smoke test-package-rpm-native-static-smoke test-package-macos-static-smoke test-package-windows-static-smoke:
+	$(MAKE) $(patsubst %-static-smoke,%,$@) SMOKE_TEST_BUILD_DYNAMIC=OFF SMOKE_TEST_BUILD_STATIC=ON
 
 # OS-specific default test-package target
 ifeq ($(OS_TYPE),macos)
