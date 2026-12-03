@@ -89,6 +89,28 @@ sys.exit(int(os.environ.get('FAIL_CODE','0')))
         executable.write_text('#!/bin/sh\nexit 29\n')
         self.run_helper(code=29, list_tests=True)
 
+    def test_make_windows_listing_launcher(self):
+        (self.root / 'pwsh').symlink_to(os.environ.get('PWSH', shutil.which('pwsh') or 'pwsh'))
+        self.values = {'SCYLLA_OPENSSL_ENABLED': 'OFF'}
+        self.run_helper()
+        release = self.build / 'Release'
+        release.mkdir()
+        executable = release / 'cassandra-integration-tests.exe'
+        executable.write_text('#!/bin/sh\necho listed > "' + str(self.root / 'listed') + '"\nexit 0\n')
+        executable.chmod(0o755)
+        command = [shutil.which('make'), '-o', 'build-static-driver', 'build-static-integration-test-bin',
+                   'OS=Windows_NT', f'STATIC_BUILD_DIR={self.build}']
+        self.env['FAIL_CODE'] = '31'
+        failed = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertFalse((self.root / 'listed').exists())
+        self.env['FAIL_CODE'] = '0'
+        completed = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], env=self.env,
+                                   capture_output=True, text=True, timeout=30)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertTrue((self.root / 'listed').exists())
+
     def test_selected_dependency_metadata(self):
         self.values['SCYLLA_OPENSSL_VERSION'] = '3.0.0'
         self.run_helper()

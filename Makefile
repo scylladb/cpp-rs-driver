@@ -198,6 +198,15 @@ FULL_RUSTFLAGS := --cfg scylla_unstable --cfg cpp_integration_testing
 
 CURRENT_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 BUILD_DIR := $(CURRENT_DIR)build
+STATIC_BUILD_DIR ?= $(CURRENT_DIR)build-static
+STATIC_BUILD_CMAKE_FLAGS := -DCASS_BUILD_INTEGRATION_TESTS=ON -DCASS_USE_STATIC_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+STATIC_INTEGRATION_TEST_TARGET := cassandra-integration-tests
+ifeq ($(OS_TYPE),windows)
+STATIC_DRIVER_COPY_TARGET := scylladb_static.lib_copy
+else
+STATIC_DRIVER_COPY_TARGET := libscylladb_static.a_copy
+endif
+STATIC_DRIVER_BUILD_TARGETS := scylladb_staticlib_target $(STATIC_DRIVER_COPY_TARGET)
 INTEGRATION_TEST_BIN := ${BUILD_DIR}/cassandra-integration-tests
 CMAKE_FLAGS ?=
 CMAKE_BUILD_TYPE ?= Release
@@ -218,7 +227,7 @@ else
 endif
 
 clean:
-	rm -rf "${BUILD_DIR}"
+	rm -rf "${BUILD_DIR}" "${STATIC_BUILD_DIR}"
 
 update-apt-cache-if-needed:
 	@# It searches for a file that is at most one day old.
@@ -284,6 +293,31 @@ build-integration-test-bin-if-missing:
 	@mkdir "${BUILD_DIR}" >/dev/null 2>&1 || true
 	@cd "${BUILD_DIR}"
 	cmake -DCASS_BUILD_INTEGRATION_TESTS=ON -DCMAKE_BUILD_TYPE=Release .. && (make -j 4 || make)
+
+.configure-static-build-dir:
+ifeq ($(OS_TYPE),windows)
+	$(MAKE) .package-build-prepare-windows
+	cmake -S . -B "$(STATIC_BUILD_DIR)" -G "Visual Studio 17 2022" -A x64 $(STATIC_BUILD_CMAKE_FLAGS) -DOPENSSL_VERSION=$(OPENSSL_WIN_VERSION)
+else
+	cmake -S . -B "$(STATIC_BUILD_DIR)" $(STATIC_BUILD_CMAKE_FLAGS)
+endif
+
+# Keep the cargo archive and its top-level copy as explicit build steps.
+# The integration executable consumes the copied archive through scylladb_static.
+build-static-driver: .configure-static-build-dir
+ifeq ($(OS_TYPE),windows)
+	@pwsh -NoProfile -File "$(CURRENT_DIR)cmake/Build-Windows.ps1" -BuildDirectory "$(STATIC_BUILD_DIR)" -Configuration Release -Targets "scylladb_staticlib_target;$(STATIC_DRIVER_COPY_TARGET)"
+else
+	cmake --build "$(STATIC_BUILD_DIR)" --target $(STATIC_DRIVER_BUILD_TARGETS)
+endif
+
+build-static-integration-test-bin: build-static-driver
+ifeq ($(OS_TYPE),windows)
+	@pwsh -NoProfile -File "$(CURRENT_DIR)cmake/Build-Windows.ps1" -BuildDirectory "$(STATIC_BUILD_DIR)" -Configuration Release -Targets "$(STATIC_INTEGRATION_TEST_TARGET)" -ListIntegrationTests
+else
+	cmake --build "$(STATIC_BUILD_DIR)" --target $(STATIC_INTEGRATION_TEST_TARGET)
+	"$(STATIC_BUILD_DIR)/cassandra-integration-tests" --gtest_list_tests > /dev/null
+endif
 
 # =============================================================================
 # OpenSSL 3.0 Compatibility Verification
