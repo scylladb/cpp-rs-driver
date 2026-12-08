@@ -398,6 +398,8 @@ pub(crate) mod cass_raw_value {
                 ColumnType::UserDefinedType { definition, .. } => {
                     Ok(Some(definition.field_types.len()))
                 }
+                ColumnType::Native(_) => Ok(None),
+                // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
                 _ => Ok(None),
             })
             .transpose()?
@@ -418,29 +420,23 @@ pub(crate) mod cass_raw_value {
             // Handle the "empty" values. cpp-driver fallbacks to null if:
             // 1. the value is "empty", AND
             // 2. the type is non-string/non-byte and emptiable.
+            // The Rust driver decides which types are emptiable, so a driver bump
+            // that adds a type also updates this rule.
             // TODO: Extend the C API and support "empty" values.
-            let slice = match (typ, v) {
-                // For non-emptiable/string/byte types just return the slice.
-                (
-                    // These types do not support "empty values".
-                    // See https://github.com/scylladb/scylla-rust-driver/blob/v1.1.0/scylla-cql/src/frame/response/result.rs#L220-L240.
-                    ColumnType::Collection { .. }
-                    | ColumnType::UserDefinedType { .. }
-                    | ColumnType::Native(NativeType::Duration)
-                    | ColumnType::Native(NativeType::Counter)
-
-                    // string/byte types
-                    | ColumnType::Native(NativeType::Ascii)
-                    | ColumnType::Native(NativeType::Text)
-                    | ColumnType::Native(NativeType::Blob),
-                    slice,
-                ) => slice,
-
+            let is_string_or_bytes = matches!(
+                typ,
+                ColumnType::Native(NativeType::Ascii | NativeType::Text | NativeType::Blob)
+            );
+            let slice = match v {
+                // For the string and bytes types, zero bytes is a normal value:
+                // an empty string or an empty blob. cpp-driver returns it as it is.
+                // The Rust driver says that these types support the empty value too,
+                // so this arm must come before the next one.
+                v if is_string_or_bytes => v,
                 // For the types that support "empty" values, fallback to null.
-                (_, Some(slice)) if slice.is_empty() => None,
-
-                // Value is not "empty", just return the slice.
-                (_, slice) => slice,
+                Some(slice) if slice.is_empty() && typ.supports_special_empty_value() => None,
+                // For other values, just return the slice.
+                v => v,
             };
 
             let item_count =
@@ -877,6 +873,29 @@ pub unsafe extern "C" fn cass_value_get_int64(
             }
             Err(e) => return e.to_cass_error(),
         },
+        ColumnType::Native(
+            NativeType::Ascii
+            | NativeType::Boolean
+            | NativeType::Blob
+            | NativeType::Date
+            | NativeType::Decimal
+            | NativeType::Double
+            | NativeType::Duration
+            | NativeType::Float
+            | NativeType::Int
+            | NativeType::Text
+            | NativeType::Inet
+            | NativeType::SmallInt
+            | NativeType::TinyInt
+            | NativeType::Timeuuid
+            | NativeType::Uuid
+            | NativeType::Varint,
+        )
+        | ColumnType::Collection { .. }
+        | ColumnType::Vector { .. }
+        | ColumnType::UserDefinedType { .. }
+        | ColumnType::Tuple(_) => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         _ => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
     };
 
@@ -907,6 +926,31 @@ pub unsafe extern "C" fn cass_value_get_uuid(
             }
             Err(e) => return e.to_cass_error(),
         },
+        ColumnType::Native(
+            NativeType::Ascii
+            | NativeType::Boolean
+            | NativeType::Blob
+            | NativeType::Counter
+            | NativeType::Date
+            | NativeType::Decimal
+            | NativeType::Double
+            | NativeType::Duration
+            | NativeType::Float
+            | NativeType::Int
+            | NativeType::BigInt
+            | NativeType::Text
+            | NativeType::Timestamp
+            | NativeType::Inet
+            | NativeType::SmallInt
+            | NativeType::TinyInt
+            | NativeType::Time
+            | NativeType::Varint,
+        )
+        | ColumnType::Collection { .. }
+        | ColumnType::Vector { .. }
+        | ColumnType::UserDefinedType { .. }
+        | ColumnType::Tuple(_) => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         _ => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
     };
 
@@ -977,6 +1021,31 @@ pub unsafe extern "C" fn cass_value_get_string(
                 Err(e) => return e.to_cass_error(),
             }
         }
+        ColumnType::Native(
+            NativeType::Boolean
+            | NativeType::Blob
+            | NativeType::Counter
+            | NativeType::Date
+            | NativeType::Decimal
+            | NativeType::Double
+            | NativeType::Duration
+            | NativeType::Float
+            | NativeType::Int
+            | NativeType::BigInt
+            | NativeType::Timestamp
+            | NativeType::Inet
+            | NativeType::SmallInt
+            | NativeType::TinyInt
+            | NativeType::Time
+            | NativeType::Timeuuid
+            | NativeType::Uuid
+            | NativeType::Varint,
+        )
+        | ColumnType::Collection { .. }
+        | ColumnType::Vector { .. }
+        | ColumnType::UserDefinedType { .. }
+        | ColumnType::Tuple(_) => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
+        // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
         _ => return CassError::CASS_ERROR_LIB_INVALID_VALUE_TYPE,
     };
 
@@ -1492,5 +1561,67 @@ mod tests {
             );
             assert!(RefFFI::is_null(&value));
         }
+    }
+
+    /// An empty value (zero bytes) becomes null, as in cpp-driver, if its type
+    /// supports the empty value and is not a string or bytes type. A value of
+    /// another type keeps the empty slice.
+    #[test]
+    fn test_empty_value_falls_back_to_null_for_emptiable_types() {
+        use super::cass_raw_value::CassRawValue;
+        use scylla::cluster::metadata::UserDefinedType;
+        use scylla::deserialize::FrameSlice;
+        use scylla::deserialize::value::DeserializeValue;
+
+        let int = || ColumnType::Native(NativeType::Int);
+        let empty = || Some(FrameSlice::new_borrowed(&[]));
+
+        let null_types = [
+            int(),
+            ColumnType::Native(NativeType::Boolean),
+            ColumnType::Native(NativeType::Uuid),
+            ColumnType::Tuple(vec![int()]),
+            ColumnType::Vector {
+                typ: Box::new(ColumnType::Native(NativeType::Float)),
+                dimensions: 2,
+            },
+        ];
+        for typ in &null_types {
+            let value = CassRawValue::deserialize(typ, empty()).unwrap();
+            assert!(value.slice().is_none(), "{typ:?}: expected null");
+        }
+
+        let kept_types = [
+            // String and bytes types.
+            ColumnType::Native(NativeType::Ascii),
+            ColumnType::Native(NativeType::Text),
+            ColumnType::Native(NativeType::Blob),
+            // Types that do not support the empty value.
+            ColumnType::Native(NativeType::Counter),
+            ColumnType::Native(NativeType::Duration),
+            ColumnType::UserDefinedType {
+                frozen: false,
+                definition: Arc::new(UserDefinedType {
+                    name: "udt".into(),
+                    keyspace: "ks".into(),
+                    field_types: vec![("a".into(), int())],
+                }),
+            },
+        ];
+        for typ in &kept_types {
+            let value = CassRawValue::deserialize(typ, empty()).unwrap();
+            assert!(
+                value.slice().is_some_and(|slice| slice.is_empty()),
+                "{typ:?}: expected the empty slice"
+            );
+        }
+
+        // A collection does not support the empty value either. It keeps the
+        // empty slice, so reading the collection length fails.
+        let list = ColumnType::Collection {
+            frozen: false,
+            typ: CollectionType::List(Box::new(int())),
+        };
+        assert!(CassRawValue::deserialize(&list, empty()).is_err());
     }
 }

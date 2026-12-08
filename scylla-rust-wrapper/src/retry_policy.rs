@@ -51,6 +51,8 @@ impl RetrySession for CassLoggingRetrySession {
                 tracing::info!("Ignoring write error; Error: {}", error)
             }
             // cpp-driver does not log in case of DontRetry decision.
+            RetryDecision::DontRetry => {}
+            // A variant from a newer driver. `make check-nightly-lints` fails until it is named.
             _ => {}
         }
 
