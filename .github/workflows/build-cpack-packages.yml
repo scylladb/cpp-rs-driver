@@ -45,7 +45,16 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Build and test DEB packages
-        run: make test-package-deb
+        run: make test-package-deb-dynamic-smoke
+
+      - name: Verify installed static smoke application
+        run: make test-package-deb-static-smoke
+
+      - name: Install static integration test dependencies
+        run: sudo apt-get install -y libuv1-dev
+
+      - name: Build and list static integration tests
+        run: make build-static-integration-test-bin
 
       - name: Verify static driver links against OpenSSL 3.0 (issue #455)
         run: make verify-openssl-3.0-compat
@@ -78,14 +87,17 @@ jobs:
           --health-retries 60
     steps:
       - name: Install dependencies
-        run: dnf -y install git make cmake gcc-c++ findutils rpm-build ninja-build pkgconf-pkg-config openssl-devel clang
+        run: dnf -y install git make cmake gcc-c++ findutils rpm-build ninja-build pkgconf-pkg-config openssl-devel zlib-devel clang
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
 
       - name: Build and test RPM packages
-        run: make test-package-rpm-native SCYLLA_HOST=scylla SKIP_DOCKER_COMPOSE=1
+        run: make test-package-rpm-native-dynamic-smoke SCYLLA_HOST=scylla SKIP_DOCKER_COMPOSE=1
+
+      - name: Verify installed static smoke application
+        run: make test-package-rpm-native-static-smoke SCYLLA_HOST=scylla SKIP_DOCKER_COMPOSE=1
 
       - name: Collect artifacts
         if: inputs.save-artifacts
@@ -110,7 +122,16 @@ jobs:
         run: brew install make
 
       - name: Build and test macOS packages (PKG + DMG)
-        run: gmake test-package-macos
+        run: gmake test-package-macos-dynamic-smoke
+
+      - name: Verify installed static smoke application
+        run: gmake test-package-macos-static-smoke
+
+      - name: Install static integration test dependencies
+        run: brew install libuv
+
+      - name: Build and list static integration tests
+        run: gmake build-static-integration-test-bin
 
       - name: Collect artifacts
         if: inputs.save-artifacts
@@ -129,8 +150,14 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Build and test Windows packages (MSI)
-        run: make test-package-windows
+      - name: Build Windows MSI and probe installed dynamic binary startup (no cluster)
+        run: make test-package-windows-dynamic-smoke SKIP_DOCKER_COMPOSE=1 SCYLLA_SMOKE_STARTUP_ONLY=ON
+
+      - name: Probe installed Windows static binary startup (no cluster)
+        run: make test-package-windows-static-smoke SKIP_DOCKER_COMPOSE=1 SCYLLA_SMOKE_STARTUP_ONLY=ON
+
+      - name: Build and list static integration tests
+        run: make build-static-integration-test-bin
 
       - name: Collect artifacts
         if: inputs.save-artifacts
