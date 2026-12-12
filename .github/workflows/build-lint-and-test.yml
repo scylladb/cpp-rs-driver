@@ -262,6 +262,11 @@ jobs:
 
       - name: Run integration tests on Cassandra ${{ steps.cassandra-version.outputs.value }}
         id: run-integration-tests
+        env:
+          # "-" makes bin/cassandra skip its `find` for libjemalloc and the
+          # preload. The `find` runs before the JVM starts, so it counts
+          # against the 60 s that CCM waits for system.log.
+          CASSANDRA_LIBJEMALLOC: "-"
         run: CASSANDRA_VERSION="${{ steps.cassandra-version.outputs.value }}" make run-test-integration-cassandra
 
       - name: Upload test logs
