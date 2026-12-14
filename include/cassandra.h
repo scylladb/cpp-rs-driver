@@ -3176,6 +3176,30 @@ cass_session_get_speculative_execution_metrics(const CassSession* session,
 CASS_EXPORT CassUuid
 cass_session_get_client_id(CassSession* session);
 
+/**
+ * Gets the session identifier sent in the SESSION_ID startup option.
+ *
+ * Use this identifier to find this session's connections in system.clients.
+ * It differs from the client ID returned by cass_session_get_client_id().
+ * The identifier stays constant for the connected session, including when
+ * individual connections reconnect. Closing and reconnecting the session creates
+ * a new identifier.
+ *
+ * This function does not wait for concurrent session operations. It can return
+ * a zero UUID if the session state is temporarily unavailable, even while
+ * connected. During close, it can return the current identifier until the close
+ * operation clears the connected state. After the close future completes
+ * successfully, it returns a zero UUID until the session connects again.
+ *
+ * @public @memberof CassSession
+ *
+ * @param[in] session
+ * @return Session identifier, or a zero UUID if the session is NULL,
+ * not connected, or its state is temporarily unavailable.
+ */
+CASS_EXPORT CassUuid
+cass_session_get_session_id(const CassSession* session);
+
 /***********************************************************************************
  *
  * Schema Metadata

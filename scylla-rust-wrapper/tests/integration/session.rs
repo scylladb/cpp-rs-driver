@@ -42,7 +42,7 @@ use scylladb::{
         session::{
             CassSession, cass_session_close, cass_session_connect, cass_session_execute,
             cass_session_execute_batch, cass_session_free, cass_session_get_client_id,
-            cass_session_new, cass_session_prepare,
+            cass_session_get_session_id, cass_session_new, cass_session_prepare,
         },
         statement::{
             CassStatement, cass_statement_free, cass_statement_new,
@@ -96,7 +96,7 @@ fn driver_config_startup_rules(
 
 #[tokio::test]
 #[ntest::timeout(30000)]
-async fn driver_config_is_reported_once_and_can_be_disabled() {
+async fn driver_config_is_reported_on_control_connection_and_can_be_disabled() {
     setup_tracing();
     for reporting_enabled in [true, false] {
         let (control_tx, mut control_rx) = mpsc::unbounded_channel();
@@ -119,7 +119,7 @@ async fn driver_config_is_reported_once_and_can_be_disabled() {
             Err(err) => panic!("{err}"),
         }
 
-        let (contact_point_error, connect_error) =
+        let (contact_point_error, connect_error, session_id) =
             connect_rx.try_recv().expect("missing connection result");
         assert_cass_error_eq(contact_point_error, CassError::CASS_OK);
         assert_cass_error_eq(connect_error, CassError::CASS_OK);
@@ -146,6 +146,10 @@ async fn driver_config_is_reported_once_and_can_be_disabled() {
             .collect::<Vec<_>>();
         assert!(!session_ids[0].is_empty());
         assert!(session_ids.iter().all(|id| *id == session_ids[0]));
+        assert_eq!(
+            uuid::Uuid::parse_str(session_ids[0]).unwrap(),
+            uuid::Uuid::from(session_id)
+        );
 
         assert!(!startup_options[1].contains_key(options::DRIVER_CONFIG));
         let control_report = startup_options[0].get(options::DRIVER_CONFIG);
@@ -170,7 +174,7 @@ async fn driver_config_is_reported_once_and_can_be_disabled() {
 fn connect_driver_config_session(
     proxy_uri: &str,
     reporting_enabled: bool,
-) -> (CassError, CassError) {
+) -> (CassError, CassError, CassUuid) {
     unsafe {
         let contact_point = proxy_uri.split_once(':').unwrap().0;
         let contact_point = std::ffi::CString::new(contact_point).unwrap();
@@ -193,11 +197,12 @@ fn connect_driver_config_session(
         } else {
             CassError::CASS_ERROR_LIB_REQUEST_TIMED_OUT
         };
+        let session_id = cass_session_get_session_id(session_raw.borrow().into_c_const());
         cass_future_free(connect_future);
         cass_session_free(session_raw);
         cass_cluster_free(cluster_raw);
 
-        (contact_point_error, connect_error)
+        (contact_point_error, connect_error, session_id)
     }
 }
 

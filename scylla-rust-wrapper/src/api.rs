@@ -156,6 +156,7 @@ pub mod session {
         cass_session_get_client_id,
         cass_session_get_metrics,
         cass_session_get_schema_meta,
+        cass_session_get_session_id,
         // cass_session_get_speculative_execution_metrics, UNIMPLEMENTED
         cass_session_new,
         cass_session_prepare,

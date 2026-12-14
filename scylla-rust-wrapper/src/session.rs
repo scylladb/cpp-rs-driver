@@ -691,6 +691,31 @@ pub unsafe extern "C" fn cass_session_get_client_id(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn cass_session_get_session_id(
+    session: CassBorrowedSharedPtr<CassSession, CConst>,
+) -> CassUuid {
+    let Some(cass_session) = ArcFFI::as_ref(session) else {
+        tracing::error!("Provided null session pointer to cass_session_get_session_id!");
+        return uuid::Uuid::nil().into();
+    };
+
+    let Ok(session_guard) = cass_session.try_read() else {
+        tracing::error!(
+            "Called cass_session_get_session_id on a connecting/disconnecting session! \
+            Wait for it to finish first."
+        );
+        return uuid::Uuid::nil().into();
+    };
+
+    session_guard
+        .connected
+        .as_ref()
+        .map(|connected| connected.session.session_id())
+        .unwrap_or_else(uuid::Uuid::nil)
+        .into()
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn cass_session_get_schema_meta(
     session: CassBorrowedSharedPtr<CassSession, CConst>,
 ) -> CassOwnedExclusivePtr<CassSchemaMeta, CConst> {
@@ -888,7 +913,7 @@ mod tests {
             cass_execution_profile_free, cass_execution_profile_new,
             cass_statement_set_execution_profile, cass_statement_set_execution_profile_n,
         },
-        future::{cass_future_error_code, cass_future_free},
+        future::{cass_future_error_code, cass_future_free, cass_future_wait_timed},
         statements::batch::{
             CassBatchType, cass_batch_add_statement, cass_batch_free, cass_batch_new,
         },
@@ -899,6 +924,104 @@ mod tests {
         },
     };
     use std::{collections::HashSet, iter, net::SocketAddr};
+
+    #[test]
+    fn session_id_is_nil_without_a_connected_session() {
+        unsafe {
+            let nil = uuid::Uuid::nil();
+            assert_eq!(
+                uuid::Uuid::from(cass_session_get_session_id(CassPtr::null())),
+                nil
+            );
+
+            let session_raw = cass_session_new();
+            let disconnected_id = uuid::Uuid::from(cass_session_get_session_id(
+                session_raw.borrow().into_c_const(),
+            ));
+
+            cass_session_free(session_raw);
+
+            assert_eq!(disconnected_id, nil);
+        }
+    }
+
+    #[tokio::test]
+    #[ntest::timeout(5000)]
+    async fn session_id_is_nil_while_connected_state_is_locked() {
+        setup_tracing();
+        let (observations_tx, mut observations_rx) = tokio::sync::oneshot::channel();
+        test_with_one_proxy(
+            move |node_addr, proxy| {
+                unsafe {
+                    let mut cluster_raw = cass_cluster_new();
+                    let ip = node_addr.ip().to_string();
+                    let (c_ip, c_ip_len) = str_to_c_str_n(&ip);
+                    let contact_point_error = cass_cluster_set_contact_points_n(
+                        cluster_raw.borrow_mut(),
+                        CassStrLenDelimited::from_raw(c_ip),
+                        CassStrLen::from_raw(c_ip_len),
+                    );
+                    let session = ArcFFI::from_ptr(cass_session_new()).unwrap();
+                    let connect_future = ArcFFI::from_ptr(cass_session_connect(
+                        ArcFFI::as_ptr(&session),
+                        cluster_raw.borrow().into_c_const(),
+                    ))
+                    .unwrap();
+                    cass_cluster_free(cluster_raw);
+
+                    let connect_error = if cass_future_wait_timed(
+                        ArcFFI::as_ptr(&connect_future),
+                        2_000_000,
+                    ) != 0
+                    {
+                        cass_future_error_code(ArcFFI::as_ptr(&connect_future))
+                    } else {
+                        CassError::CASS_ERROR_LIB_REQUEST_TIMED_OUT
+                    };
+                    let observations = if connect_error == CassError::CASS_OK {
+                        let session_id =
+                            uuid::Uuid::from(cass_session_get_session_id(ArcFFI::as_ptr(&session)));
+                        session.try_write().ok().map(|guard| {
+                            let connected = guard.connected.is_some();
+                            let locked_id = uuid::Uuid::from(cass_session_get_session_id(
+                                ArcFFI::as_ptr(&session),
+                            ));
+                            drop(guard);
+                            let restored_id = uuid::Uuid::from(cass_session_get_session_id(
+                                ArcFFI::as_ptr(&session),
+                            ));
+                            (session_id, connected, locked_id, restored_id)
+                        })
+                    } else {
+                        None
+                    };
+
+                    drop(connect_future);
+                    drop(session);
+                    let _ =
+                        observations_tx.send((contact_point_error, connect_error, observations));
+                }
+                proxy
+            },
+            handshake_rules()
+                .into_iter()
+                .chain(generic_drop_queries_rules()),
+        )
+        .with_current_subscriber()
+        .await;
+
+        let (contact_point_error, connect_error, observations) = observations_rx
+            .try_recv()
+            .expect("missing session observations");
+        assert_cass_error_eq!(contact_point_error, CassError::CASS_OK);
+        assert_cass_error_eq!(connect_error, CassError::CASS_OK);
+        let (session_id, connected, locked_id, restored_id) =
+            observations.expect("connected session state was unavailable");
+        assert!(!session_id.is_nil());
+        assert!(connected);
+        assert!(locked_id.is_nil());
+        assert_eq!(restored_id, session_id);
+    }
 
     #[tokio::test]
     #[ntest::timeout(5000)]
