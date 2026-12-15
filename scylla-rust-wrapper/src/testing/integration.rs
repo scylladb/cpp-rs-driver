@@ -2,7 +2,7 @@ use std::ffi::{CString, c_char};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use scylla::errors::{RequestAttemptError, RequestError};
 use scylla::observability::history::{AttemptId, HistoryListener, RequestId, SpeculativeId};
@@ -17,6 +17,7 @@ use crate::future::{CassFuture, CassResultValue};
 use crate::retry_policy::CassRetryPolicy;
 #[cfg(test)]
 use crate::runtime::Runtime;
+use crate::session::CassSession;
 use crate::statements::batch::CassBatch;
 use crate::statements::statement::{BoundStatement, CassStatement};
 use crate::types::{cass_bool_t, cass_int32_t, cass_uint16_t, cass_uint64_t, size_t};
@@ -64,6 +65,48 @@ pub unsafe extern "C" fn testing_cluster_get_contact_points(
                 *contact_points_length = 0
             };
         }
+    }
+}
+
+/// Waits until the driver has an open connection to every node that it knows
+/// and that its host filter accepts. Returns `false` if the timeout expires first.
+///
+/// `cass_session_connect` can succeed before the driver connects to all nodes,
+/// so a test that needs all of them must wait.
+///
+/// Only Rust tests use this function, so it has no C ABI. It blocks the calling
+/// thread, so do not call it from async code.
+///
+/// # Panics
+///
+/// Panics if the session pointer is null or if the session is not connected.
+pub fn testing_session_wait_for_pools_connected(
+    session_raw: CassBorrowedSharedPtr<CassSession, CConst>,
+    timeout: Duration,
+) -> bool {
+    let session_guard = ArcFFI::as_ref(session_raw)
+        .expect("the session pointer must not be null")
+        .try_read()
+        .expect("the session must not be connecting or closing");
+    let session = session_guard
+        .get_rust_session()
+        .expect("the session must be connected");
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        let all_connected = session
+            .get_cluster_state()
+            .get_nodes_info()
+            .iter()
+            .filter(|node| node.is_enabled())
+            .all(|node| node.is_connected());
+        if all_connected {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

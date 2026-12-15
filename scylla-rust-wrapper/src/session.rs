@@ -216,6 +216,16 @@ pub struct CassSessionInner {
     client_id: Option<uuid::Uuid>,
 }
 
+// Utilities for integration testing
+#[cfg(cpp_integration_testing)]
+impl CassSessionInner {
+    /// Returns the underlying Rust Driver session, or `None` if not connected.
+    #[inline]
+    pub(crate) fn get_rust_session(&self) -> Option<&Session> {
+        self.connected.as_ref().map(|connected| &connected.session)
+    }
+}
+
 pub type CassSession = RwLock<CassSessionInner>;
 
 impl FFI for CassSession {

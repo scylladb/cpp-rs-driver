@@ -1021,6 +1021,7 @@ pub mod integration_testing {
         testing_future_get_attempted_hosts,
         testing_future_get_host,
         testing_retry_policy_ignoring_new,
+        testing_session_wait_for_pools_connected,
         testing_statement_set_recording_history_listener,
         testing_statement_set_sleeping_history_listener,
     };
