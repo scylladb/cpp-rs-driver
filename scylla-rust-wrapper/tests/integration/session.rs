@@ -574,8 +574,8 @@ async fn test_cass_session_get_client_id_on_disconnected_session() {
 
                 // Check that we can call the getter on a disconnected session.
                 let session_client_id = cass_session_get_client_id(session_raw.borrow());
-                // BUG: no client ID is set, but the getter returns a random one.
-                assert_ne!(uuid::Uuid::from(session_client_id), uuid::Uuid::nil());
+                // No client ID is set, so the getter returns a zero UUID.
+                assert_eq!(uuid::Uuid::from(session_client_id), uuid::Uuid::nil());
 
                 let mut cluster_raw = cass_cluster_new();
                 let contact_points = proxy_uris_to_contact_points(proxy_uris);
@@ -619,10 +619,10 @@ async fn test_cass_session_get_client_id_on_disconnected_session() {
                     session_raw.borrow(),
                     cluster_without_id_raw.borrow().into_c_const(),
                 ));
-                // BUG: the getter returns the client ID of the previous connect,
-                // but the driver does not send it on the new connections.
+                // The getter does not return the client ID of the previous connect,
+                // because the driver does not send it on the new connections.
                 let session_client_id = cass_session_get_client_id(session_raw.borrow());
-                assert_eq!(session_client_id, cluster_client_id);
+                assert_eq!(uuid::Uuid::from(session_client_id), uuid::Uuid::nil());
 
                 cass_session_free(session_raw);
                 cass_cluster_free(cluster_without_id_raw);

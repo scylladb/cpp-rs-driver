@@ -132,8 +132,8 @@ async fn unset_client_id_is_not_sent() {
     for opts in &startup_options {
         assert_eq!(opts.get(options::CLIENT_ID), None);
     }
-    // BUG: the getter returns a random client ID that the server did not get.
-    assert_ne!(uuid::Uuid::from(client_id), uuid::Uuid::nil());
+    // A zero UUID means that the server got no client ID.
+    assert_eq!(uuid::Uuid::from(client_id), uuid::Uuid::nil());
 }
 
 #[tokio::test]
