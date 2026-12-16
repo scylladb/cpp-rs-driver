@@ -40,27 +40,34 @@ where
     I: IntoIterator<Item = RequestRule>,
     F: FnOnce([String; 3], RunningProxy) -> RunningProxy + Send + 'static,
 {
-    let proxy1_uri = format!("{}:9042", scylla_proxy::get_exclusive_local_address());
-    let proxy2_uri = format!("{}:9042", scylla_proxy::get_exclusive_local_address());
-    let proxy3_uri = format!("{}:9042", scylla_proxy::get_exclusive_local_address());
+    test_with_dry_mode_cluster(initial_request_rules, test).await
+}
 
-    let proxy1_addr = SocketAddr::from_str(proxy1_uri.as_str()).unwrap();
-    let proxy2_addr = SocketAddr::from_str(proxy2_uri.as_str()).unwrap();
-    let proxy3_addr = SocketAddr::from_str(proxy3_uri.as_str()).unwrap();
+/// Runs `test` with a dry-mode proxy of `N` nodes. The closure gets the URI of
+/// each node, so its first parameter sets `N`, for example `[String; 1]`.
+pub(crate) async fn test_with_dry_mode_cluster<const N: usize, I, F>(
+    initial_request_rules: impl Fn() -> I,
+    test: F,
+) -> Result<(), ProxyError>
+where
+    I: IntoIterator<Item = RequestRule>,
+    F: FnOnce([String; N], RunningProxy) -> RunningProxy + Send + 'static,
+{
+    let proxy_uris: [String; N] =
+        std::array::from_fn(|_| format!("{}:9042", scylla_proxy::get_exclusive_local_address()));
 
-    let proxy = Proxy::new([proxy1_addr, proxy2_addr, proxy3_addr].map(|proxy_addr| {
+    let proxy = Proxy::new(proxy_uris.each_ref().map(|proxy_uri| {
         Node::builder()
-            .proxy_address(proxy_addr)
+            .proxy_address(SocketAddr::from_str(proxy_uri).unwrap())
             .request_rules(Vec::from_iter(initial_request_rules()))
             .build_dry_mode()
     }));
 
     let running_proxy = proxy.run().await.unwrap();
 
-    let running_proxy =
-        tokio::task::spawn_blocking(|| test([proxy1_uri, proxy2_uri, proxy3_uri], running_proxy))
-            .await
-            .unwrap();
+    let running_proxy = tokio::task::spawn_blocking(|| test(proxy_uris, running_proxy))
+        .await
+        .unwrap();
 
     running_proxy.finish().await
 }
@@ -187,7 +194,7 @@ pub(crate) fn drop_metadata_queries_rules() -> impl IntoIterator<Item = RequestR
     )]
 }
 
-pub(crate) fn proxy_uris_to_contact_points(proxy_uris: [String; 3]) -> CString {
+pub(crate) fn proxy_uris_to_contact_points<const N: usize>(proxy_uris: [String; N]) -> CString {
     let contact_points = proxy_uris
         .iter()
         .map(|s| s.as_str().split_once(':').unwrap().0)
