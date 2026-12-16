@@ -2,9 +2,11 @@
 
 Client configuration allows an application to provide additional metadata to
 the cluster which can be useful for troubleshooting and performing diagnostics.
-In addition to the optional application metadata the cluster will automatically
-be provided with the driver's name, driver's version, and a unique session
-identifier.
+In addition to the optional application metadata, the driver automatically
+sends to the cluster:
+
+- the driver's name and version,
+- a session ID.
 
 ## Application Options (Optional)
 
@@ -29,9 +31,18 @@ cass_cluster_free(cluster);
 
 ## Client Identification
 
-An application can set a client ID (UUID) to identify its connections
-server-side. The driver sends the client ID to the server in the `CLIENT_ID`
-option of the CQL STARTUP message:
+Two identifiers (UUIDs) can identify the connections of a client server-side.
+The driver sends them in the CQL STARTUP message, and ScyllaDB shows them in
+`system.clients.client_options`:
+
+- `CLIENT_ID` identifies the application. Only the application can set it.
+- `SESSION_ID` identifies one connected session. The driver makes it, and the
+  application cannot set it.
+
+### Client ID
+
+An application can set a client ID to identify its connections server-side. The
+driver sends the client ID to the server in the `CLIENT_ID` option:
 
 ```c
 CassCluster* cluster = cass_cluster_new();
@@ -62,4 +73,27 @@ By default, no client ID is set. In this case, the driver does not send
 
 **Note**: The legacy ScyllaDB CPP Driver generates a random client ID for each
           session by default. This driver does not, because the client ID
-          belongs to the application.
+          belongs to the application. To identify a session, use its session ID.
+
+### Session ID
+
+Each time that a session connects, the driver makes a new random session ID.
+Each connection of the session sends it in the `SESSION_ID` option. So you can
+use the session ID to find all connections of one session in `system.clients`.
+
+The session has a session ID only while it is connected:
+
+```c
+CassUuid session_id;
+
+/* Read the session ID of a connected session */
+if (cass_session_get_session_id(session, &session_id) == CASS_OK) {
+  char session_id_str[CASS_UUID_STRING_LENGTH];
+  cass_uuid_string(session_id, session_id_str);
+  printf("Session ID: %s\n", session_id_str);
+}
+```
+
+For a session that is not connected, `cass_session_get_session_id()` returns
+`CASS_ERROR_LIB_NO_HOSTS_AVAILABLE`. The function does not wait for a connect or
+a close that is in progress, so wait for the future first.
