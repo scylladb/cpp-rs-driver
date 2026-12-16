@@ -29,20 +29,37 @@ cass_cluster_free(cluster);
 
 ## Client Identification
 
-Each session is assigned a unique identifier (UUID) which can be used to
-identify specific client connections server-side. The identifier can also be
-retrieved client-side using the following function:
+An application can set a client ID (UUID) to identify its connections
+server-side. The driver sends the client ID to the server in the `CLIENT_ID`
+option of the CQL STARTUP message:
 
 ```c
-CassSession* session = cass_session_new();
+CassCluster* cluster = cass_cluster_new();
 
-/* Retrieve the session's unique identifier */
-CassUuid client_id = cass_session_get_client_id(session);
+/* Set the client ID of the application */
+CassUuid client_id;
+cass_uuid_from_string("550e8400-e29b-41d4-a716-446655440000", &client_id);
+cass_cluster_set_client_id(cluster, client_id);
 
 /* ... */
 
-cass_session_free(session);
+cass_cluster_free(cluster);
 ```
 
-**Note**: A session's unique identifier is constant for its lifetime and does
-          not change when re-establishing connection to a cluster.
+All sessions that connect with this cluster have the same client ID. To read the
+client ID of a session, use the following function:
+
+```c
+CassUuid client_id = cass_session_get_client_id(session);
+```
+
+By default, no client ID is set. In this case, the driver does not send
+`CLIENT_ID`, and `cass_session_get_client_id()` returns a zero UUID.
+
+**Note**: The session takes the client ID of the cluster each time that it
+          connects. So the client ID can change if the session connects again
+          with a different cluster object.
+
+**Note**: The legacy ScyllaDB CPP Driver generates a random client ID for each
+          session by default. This driver does not, because the client ID
+          belongs to the application.
