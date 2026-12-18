@@ -2926,6 +2926,33 @@ CASS_EXPORT void
 cass_cluster_set_metadata_request_serverside_timeout(CassCluster* cluster,
                              cass_duration_t timeout_ms);
 
+/**
+ * Enable/Disable the report of the driver configuration to the server.
+ *
+ * The control connection sends a JSON description of the configuration of the
+ * session in the DRIVER_CONFIG option of the STARTUP message. The description
+ * includes the timeouts, the connection pool settings, and the load balancing,
+ * retry and speculative execution policies of the default execution profile.
+ * The server shows it in system.clients.client_options. All ScyllaDB drivers
+ * use the same schema for the description.
+ *
+ * Disable the report if the cluster must not get the configuration of the
+ * client. This has no effect on the other STARTUP options, for example the
+ * application name, the client ID and SESSION_ID. SESSION_ID is a random UUID,
+ * so it gives no information about the client. The driver makes a new
+ * SESSION_ID each time that the session connects.
+ *
+ * <b>Default:</b> cass_true (enabled).
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] enabled
+ */
+CASS_EXPORT void
+cass_cluster_set_driver_config_reporting(CassCluster* cluster,
+                                         cass_bool_t enabled);
+
 
 
 /***********************************************************************************
@@ -3174,7 +3201,9 @@ cass_session_get_client_id(CassSession* session);
  * the SESSION_ID option of the STARTUP message.
  *
  * ScyllaDB shows SESSION_ID in system.clients.client_options. So you can use
- * the session ID to find the connections of this session there.
+ * the session ID to find the connections of this session there. An example is
+ * the connection that sends the driver configuration report
+ * (@see cass_cluster_set_driver_config_reporting()).
  *
  * The session ID is different from the client ID
  * (@see cass_session_get_client_id()):

@@ -5,7 +5,7 @@ use std::time::Duration;
 use scylla::cluster::metadata::Peer;
 use scylla::cluster::{ClusterState, NodeRef};
 use scylla::errors::RequestAttemptError;
-use scylla::policies::host_filter::HostFilter;
+use scylla::policies::host_filter::{DcHostFilter, HostFilter};
 use scylla::policies::load_balancing::{
     DefaultPolicyBuilder, FallbackPlan, LatencyAwarenessBuilder, LoadBalancingPolicy, RoutingInfo,
 };
@@ -126,6 +126,54 @@ impl FilteringInfo {
         }
 
         true
+    }
+
+    /// Returns the name of a datacenter if the filtering rules accept all nodes
+    /// of this datacenter and no other node.
+    ///
+    /// Returns `None` in these cases:
+    /// - A list of hosts is set, because it can accept only a part of a
+    ///   datacenter.
+    /// - No rule limits the datacenters.
+    /// - The rules accept no datacenter, or more than one.
+    /// - The datacenter has an empty name. `is_host_allowed()` gives this name
+    ///   to a node without a datacenter, but `DcHostFilter` accepts no such node.
+    pub(crate) fn single_allowed_dc(&self) -> Option<&str> {
+        if self.whitelist_hosts.is_some() || self.blacklist_hosts.is_some() {
+            return None;
+        }
+
+        let is_whitelisted = |dc: &str| {
+            self.whitelist_dc
+                .as_ref()
+                .is_none_or(|wl| wl.iter().any(|wl_dc| wl_dc.as_str() == dc))
+        };
+        let is_blacklisted = |dc: &str| {
+            self.blacklist_dc
+                .as_ref()
+                .is_some_and(|bl| bl.iter().any(|bl_dc| bl_dc.as_str() == dc))
+        };
+
+        // If `allowed_dcs` is a list, each accepted datacenter is in it.
+        // Otherwise, each accepted datacenter is in `whitelist_dc`.
+        let candidates = match (&self.allowed_dcs, &self.whitelist_dc) {
+            (AllowedDcs::Whitelist(allowed_dcs), _) => allowed_dcs,
+            (AllowedDcs::All, Some(whitelist_dc)) => whitelist_dc,
+            (AllowedDcs::All, None) => return None,
+        };
+
+        let mut accepted_dcs: Vec<&str> = candidates
+            .iter()
+            .map(String::as_str)
+            .filter(|dc| is_whitelisted(dc) && !is_blacklisted(dc))
+            .collect();
+        accepted_dcs.sort_unstable();
+        accepted_dcs.dedup();
+
+        match accepted_dcs.as_slice() {
+            [dc] if !dc.is_empty() => Some(dc),
+            _ => None,
+        }
     }
 }
 
@@ -363,18 +411,45 @@ impl LoadBalancingPolicy for FilteringLoadBalancingPolicy {
     fn name(&self) -> String {
         format!("FilteringLoadBalancingPolicy({})", self.child_policy.name())
     }
+
+    /// Returns the child policy, not this wrapper.
+    ///
+    /// Only the driver configuration report of Rust Driver calls this function.
+    /// It describes a `DefaultPolicy` precisely, but of any other policy it gives
+    /// only the name. The child is a `DefaultPolicy`, and it holds all settings
+    /// that the report can describe. The report has no field for our filters.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.child_policy.as_any()
+    }
 }
 
 /// A host filter used by cpp-rs-driver. It's constructed based on the
 /// filtering configuration provided by the user.
 pub(crate) struct CassHostFilter {
     pub(crate) filtering: FilteringInfo,
+    /// A filter that accepts the same nodes as `filtering`, if `filtering`
+    /// accepts all nodes of one datacenter and no other node.
+    /// See `FilteringInfo::single_allowed_dc()`.
+    single_dc_filter: Option<DcHostFilter>,
 }
 
 impl HostFilter for CassHostFilter {
     fn accept(&self, peer: &Peer) -> bool {
         self.filtering
             .is_host_allowed(&peer.address.ip(), peer.datacenter.as_deref())
+    }
+
+    /// Returns a `DcHostFilter` that accepts the same nodes as this filter, if
+    /// there is one.
+    ///
+    /// Only the driver configuration report of Rust Driver calls this function.
+    /// It shows the datacenter of a `DcHostFilter` in
+    /// `connection.node-preference`, but it shows nothing for other filters.
+    /// The report has no field for lists of hosts or of datacenters.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.single_dc_filter
+            .as_ref()
+            .map(|filter| filter as &dyn std::any::Any)
     }
 }
 
@@ -500,20 +575,30 @@ impl CassHostFilter {
             // Note: this should never happen, as at least one (cluster-level) policy should be present.
             .unwrap_or(AllowedDcs::All);
 
+        let filtering = FilteringInfo {
+            whitelist_hosts,
+            blacklist_hosts,
+            whitelist_dc,
+            blacklist_dc,
+            allowed_dcs,
+        };
+        let single_dc_filter = filtering
+            .single_allowed_dc()
+            .map(|dc| DcHostFilter::new(dc.to_owned()));
+
         Self {
-            filtering: FilteringInfo {
-                whitelist_hosts,
-                blacklist_hosts,
-                whitelist_dc,
-                blacklist_dc,
-                allowed_dcs,
-            },
+            filtering,
+            single_dc_filter,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::IpAddr;
+
+    use scylla::policies::host_filter::HostFilter as _;
+
     use crate::load_balancing::LoadBalancingConfig;
 
     use super::{AllowedDcs, CassHostFilter, DcRestriction, FilteringConfig};
@@ -657,6 +742,182 @@ mod tests {
                 CassHostFilter::new_from_lbp_configs_inner(load_balancing_configs.iter());
 
             assert_eq!(&cass_filter.filtering.allowed_dcs, merged);
+        }
+    }
+
+    #[test]
+    fn test_single_allowed_dc() {
+        struct TestCase {
+            name: &'static str,
+            /// The filtering configs of the load balancing policies: one for
+            /// the cluster, and one for each execution profile.
+            input: Vec<FilteringConfig>,
+            expected: Option<&'static str>,
+        }
+
+        fn dcs(dcs: &[&str]) -> Vec<String> {
+            dcs.iter().map(|dc| (*dc).to_owned()).collect()
+        }
+
+        let config = FilteringConfig {
+            whitelist_hosts: Vec::new(),
+            blacklist_hosts: Vec::new(),
+            whitelist_dc: Vec::new(),
+            blacklist_dc: Vec::new(),
+            dc_restriction: DcRestriction::None,
+        };
+        let local_dc1 = FilteringConfig {
+            dc_restriction: DcRestriction::Local("dc1".to_owned()),
+            ..config.clone()
+        };
+        let host: IpAddr = "127.0.0.1".parse().unwrap();
+
+        let test_cases = vec![
+            TestCase {
+                name: "no filtering",
+                input: vec![config.clone()],
+                expected: None,
+            },
+            TestCase {
+                name: "DC-aware without remote hosts",
+                input: vec![local_dc1.clone()],
+                expected: Some("dc1"),
+            },
+            TestCase {
+                name: "empty DC name",
+                input: vec![FilteringConfig {
+                    dc_restriction: DcRestriction::Local(String::new()),
+                    ..config.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "one DC in the whitelist",
+                input: vec![FilteringConfig {
+                    whitelist_dc: dcs(&["dc1"]),
+                    ..config.clone()
+                }],
+                expected: Some("dc1"),
+            },
+            TestCase {
+                name: "two DCs in the whitelist",
+                input: vec![FilteringConfig {
+                    whitelist_dc: dcs(&["dc1", "dc2"]),
+                    ..config.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "two DCs in the whitelist, one of them in the blacklist",
+                input: vec![FilteringConfig {
+                    whitelist_dc: dcs(&["dc1", "dc2"]),
+                    blacklist_dc: dcs(&["dc2"]),
+                    ..config.clone()
+                }],
+                expected: Some("dc1"),
+            },
+            TestCase {
+                name: "only a DC blacklist",
+                input: vec![FilteringConfig {
+                    blacklist_dc: dcs(&["dc2"]),
+                    ..config.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "DC-aware, the local DC in the whitelist",
+                input: vec![FilteringConfig {
+                    whitelist_dc: dcs(&["dc1", "dc2"]),
+                    ..local_dc1.clone()
+                }],
+                expected: Some("dc1"),
+            },
+            TestCase {
+                name: "DC-aware, the local DC not in the whitelist",
+                input: vec![FilteringConfig {
+                    whitelist_dc: dcs(&["dc2"]),
+                    ..local_dc1.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "DC-aware, the local DC in the blacklist",
+                input: vec![FilteringConfig {
+                    blacklist_dc: dcs(&["dc1"]),
+                    ..local_dc1.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "DC-aware with a host whitelist",
+                input: vec![FilteringConfig {
+                    whitelist_hosts: vec![host],
+                    ..local_dc1.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "DC-aware with a host blacklist",
+                input: vec![FilteringConfig {
+                    blacklist_hosts: vec![host],
+                    ..local_dc1.clone()
+                }],
+                expected: None,
+            },
+            TestCase {
+                name: "two profiles, the same local DC",
+                input: vec![local_dc1.clone(), local_dc1.clone()],
+                expected: Some("dc1"),
+            },
+            TestCase {
+                name: "two profiles, different local DCs",
+                input: vec![
+                    local_dc1.clone(),
+                    FilteringConfig {
+                        dc_restriction: DcRestriction::Local("dc2".to_owned()),
+                        ..config.clone()
+                    },
+                ],
+                expected: None,
+            },
+            TestCase {
+                name: "two profiles, one allows remote DCs",
+                input: vec![local_dc1.clone(), config.clone()],
+                expected: None,
+            },
+        ];
+
+        for TestCase {
+            name,
+            input,
+            expected,
+        } in test_cases
+        {
+            let load_balancing_configs = input
+                .into_iter()
+                .map(|filtering| LoadBalancingConfig {
+                    token_awareness_enabled: false,
+                    token_aware_shuffling_replicas_enabled: false,
+                    load_balancing_kind: None,
+                    latency_awareness_enabled: false,
+                    latency_awareness_builder: Default::default(),
+                    filtering,
+                })
+                .collect::<Vec<_>>();
+
+            let cass_filter =
+                CassHostFilter::new_from_lbp_configs_inner(load_balancing_configs.iter());
+
+            assert_eq!(
+                cass_filter.filtering.single_allowed_dc(),
+                expected,
+                "subcase: {name}"
+            );
+            assert_eq!(
+                cass_filter.as_any().is_some(),
+                expected.is_some(),
+                "subcase: {name}"
+            );
         }
     }
 
