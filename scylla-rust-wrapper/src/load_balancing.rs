@@ -5,7 +5,7 @@ use std::time::Duration;
 use scylla::cluster::metadata::Peer;
 use scylla::cluster::{ClusterState, NodeRef};
 use scylla::errors::RequestAttemptError;
-use scylla::policies::host_filter::HostFilter;
+use scylla::policies::host_filter::{DcHostFilter, HostFilter};
 use scylla::policies::load_balancing::{
     DefaultPolicyBuilder, FallbackPlan, LatencyAwarenessBuilder, LoadBalancingPolicy, RoutingInfo,
 };
@@ -138,10 +138,6 @@ impl FilteringInfo {
     /// - The rules accept no datacenter, or more than one.
     /// - The datacenter has an empty name. `is_host_allowed()` gives this name
     ///   to a node without a datacenter, but `DcHostFilter` accepts no such node.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "CassHostFilter uses it in the next commit")
-    )]
     pub(crate) fn single_allowed_dc(&self) -> Option<&str> {
         if self.whitelist_hosts.is_some() || self.blacklist_hosts.is_some() {
             return None;
@@ -431,12 +427,29 @@ impl LoadBalancingPolicy for FilteringLoadBalancingPolicy {
 /// filtering configuration provided by the user.
 pub(crate) struct CassHostFilter {
     pub(crate) filtering: FilteringInfo,
+    /// A filter that accepts the same nodes as `filtering`, if `filtering`
+    /// accepts all nodes of one datacenter and no other node.
+    /// See `FilteringInfo::single_allowed_dc()`.
+    single_dc_filter: Option<DcHostFilter>,
 }
 
 impl HostFilter for CassHostFilter {
     fn accept(&self, peer: &Peer) -> bool {
         self.filtering
             .is_host_allowed(&peer.address.ip(), peer.datacenter.as_deref())
+    }
+
+    /// Returns a `DcHostFilter` that accepts the same nodes as this filter, if
+    /// there is one.
+    ///
+    /// Only the driver configuration report of Rust Driver calls this function.
+    /// It shows the datacenter of a `DcHostFilter` in
+    /// `connection.node-preference`, but it shows nothing for other filters.
+    /// The report has no field for lists of hosts or of datacenters.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.single_dc_filter
+            .as_ref()
+            .map(|filter| filter as &dyn std::any::Any)
     }
 }
 
@@ -562,14 +575,20 @@ impl CassHostFilter {
             // Note: this should never happen, as at least one (cluster-level) policy should be present.
             .unwrap_or(AllowedDcs::All);
 
+        let filtering = FilteringInfo {
+            whitelist_hosts,
+            blacklist_hosts,
+            whitelist_dc,
+            blacklist_dc,
+            allowed_dcs,
+        };
+        let single_dc_filter = filtering
+            .single_allowed_dc()
+            .map(|dc| DcHostFilter::new(dc.to_owned()));
+
         Self {
-            filtering: FilteringInfo {
-                whitelist_hosts,
-                blacklist_hosts,
-                whitelist_dc,
-                blacklist_dc,
-                allowed_dcs,
-            },
+            filtering,
+            single_dc_filter,
         }
     }
 }
@@ -577,6 +596,8 @@ impl CassHostFilter {
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
+
+    use scylla::policies::host_filter::HostFilter as _;
 
     use crate::load_balancing::LoadBalancingConfig;
 
@@ -890,6 +911,11 @@ mod tests {
             assert_eq!(
                 cass_filter.filtering.single_allowed_dc(),
                 expected,
+                "subcase: {name}"
+            );
+            assert_eq!(
+                cass_filter.as_any().is_some(),
+                expected.is_some(),
                 "subcase: {name}"
             );
         }

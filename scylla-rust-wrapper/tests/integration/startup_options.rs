@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::c_uint;
 use std::sync::Arc;
 
 use scylla_cql::frame::request::options;
@@ -198,7 +199,8 @@ async fn session_id_of_session_is_sent() {
 // Rust Driver tests the content of the driver configuration report and the
 // connections that send it. So the tests below check only these parts:
 // - if a report is present,
-// - if the report describes the policies that we wrap.
+// - if the report describes the policies that we wrap,
+// - if the report describes our host filter.
 
 #[tokio::test]
 #[ntest::timeout(30000)]
@@ -321,4 +323,62 @@ async fn driver_config_describes_the_wrapped_retry_policy() {
         report["query"]["retry"]["policy"]["type"],
         "downgrading-consistency"
     );
+}
+
+/// If a DC-aware policy uses no remote hosts, our host filter accepts only the
+/// nodes of the local datacenter. So the report must show this datacenter as the
+/// part of the cluster that the driver connects to.
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn driver_config_describes_the_datacenter_of_the_host_filter() {
+    setup_tracing();
+
+    struct TestCase {
+        name: &'static str,
+        /// The `used_hosts_per_remote_dc` argument of
+        /// `cass_cluster_set_load_balance_dc_aware()`.
+        used_hosts_per_remote_dc: c_uint,
+        /// `Null` means that the report has no `connection.node-preference`.
+        expected_node_preference: serde_json::Value,
+    }
+
+    let test_cases = [
+        TestCase {
+            name: "no remote hosts",
+            used_hosts_per_remote_dc: 0,
+            expected_node_preference: serde_json::json!({"type": "dc", "local-dc": "dc1"}),
+        },
+        TestCase {
+            name: "remote hosts",
+            used_hosts_per_remote_dc: 1,
+            expected_node_preference: serde_json::Value::Null,
+        },
+    ];
+
+    for test in test_cases {
+        let used_hosts_per_remote_dc = test.used_hosts_per_remote_dc;
+        let (startup_options, ()) = startup_options_of_new_session(
+            move |cluster| unsafe {
+                assert_cass_error_eq(
+                    cass_cluster_set_load_balance_dc_aware(
+                        cluster,
+                        CassStrNulTerminated::from_raw(make_c_str!("dc1")),
+                        used_hosts_per_remote_dc,
+                        cass_false,
+                    ),
+                    CassError::CASS_OK,
+                );
+            },
+            |_session| {},
+        )
+        .await;
+
+        let report = driver_config_report(&startup_options);
+
+        assert_eq!(
+            report["connection"]["node-preference"], test.expected_node_preference,
+            "subcase: {}",
+            test.name
+        );
+    }
 }
