@@ -12,7 +12,7 @@ use scylladb::{
         cluster::{
             CassCluster, cass_cluster_free, cass_cluster_new, cass_cluster_set_client_id,
             cass_cluster_set_contact_points, cass_cluster_set_driver_config_reporting,
-            cass_cluster_set_retry_policy,
+            cass_cluster_set_load_balance_dc_aware, cass_cluster_set_retry_policy,
         },
         error::CassError,
         retry_policy::{
@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
 
 use crate::utils::{
-    assert_cass_error_eq, cass_future_wait_check_and_free, mock_init_rules,
+    assert_cass_error_eq, cass_future_wait_check_and_free, make_c_str, mock_init_rules,
     proxy_uris_to_contact_points, setup_tracing, test_with_dry_mode_cluster,
 };
 
@@ -261,6 +261,37 @@ fn driver_config_report(startup_options: &[HashMap<String, String>]) -> serde_js
         .find_map(|opts| opts.get(options::DRIVER_CONFIG))
         .expect("no STARTUP frame has a DRIVER_CONFIG option");
     serde_json::from_str(report).unwrap()
+}
+
+/// We wrap each load balancing policy in `FilteringLoadBalancingPolicy`. The
+/// report must describe the policy inside, not only give the name of the wrapper.
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn driver_config_describes_the_wrapped_load_balancing_policy() {
+    setup_tracing();
+
+    let (startup_options, ()) = startup_options_of_new_session(
+        |cluster| unsafe {
+            assert_cass_error_eq(
+                cass_cluster_set_load_balance_dc_aware(
+                    cluster,
+                    CassStrNulTerminated::from_raw(make_c_str!("dc1")),
+                    0,
+                    cass_false,
+                ),
+                CassError::CASS_OK,
+            );
+        },
+        |_session| {},
+    )
+    .await;
+
+    let report = driver_config_report(&startup_options);
+    let load_balancing = &report["query"]["load-balancing"];
+
+    assert_eq!(load_balancing["policy"]["type"], "token-aware");
+    assert_eq!(load_balancing["node-preference"]["type"], "dc");
+    assert_eq!(load_balancing["node-preference"]["local-dc"], "dc1");
 }
 
 /// The report must describe the policy inside a logging retry policy, not only

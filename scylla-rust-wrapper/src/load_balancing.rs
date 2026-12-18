@@ -363,6 +363,16 @@ impl LoadBalancingPolicy for FilteringLoadBalancingPolicy {
     fn name(&self) -> String {
         format!("FilteringLoadBalancingPolicy({})", self.child_policy.name())
     }
+
+    /// Returns the child policy, not this wrapper.
+    ///
+    /// Only the driver configuration report of Rust Driver calls this function.
+    /// It describes a `DefaultPolicy` precisely, but of any other policy it gives
+    /// only the name. The child is a `DefaultPolicy`, and it holds all settings
+    /// that the report can describe. The report has no field for our filters.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.child_policy.as_any()
+    }
 }
 
 /// A host filter used by cpp-rs-driver. It's constructed based on the
