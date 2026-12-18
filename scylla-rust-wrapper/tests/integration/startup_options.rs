@@ -12,8 +12,13 @@ use scylladb::{
         cluster::{
             CassCluster, cass_cluster_free, cass_cluster_new, cass_cluster_set_client_id,
             cass_cluster_set_contact_points, cass_cluster_set_driver_config_reporting,
+            cass_cluster_set_retry_policy,
         },
         error::CassError,
+        retry_policy::{
+            cass_retry_policy_downgrading_consistency_new, cass_retry_policy_free,
+            cass_retry_policy_logging_new,
+        },
         session::{
             CassSession, cass_session_connect, cass_session_free, cass_session_get_client_id,
             cass_session_get_session_id, cass_session_new,
@@ -191,8 +196,9 @@ async fn session_id_of_session_is_sent() {
 }
 
 // Rust Driver tests the content of the driver configuration report and the
-// connections that send it. So the test below checks only if a report is
-// present.
+// connections that send it. So the tests below check only these parts:
+// - if a report is present,
+// - if the report describes the policies that we wrap.
 
 #[tokio::test]
 #[ntest::timeout(30000)]
@@ -246,4 +252,42 @@ async fn driver_config_is_reported_only_when_enabled() {
             test.name
         );
     }
+}
+
+/// Returns the driver configuration report from the STARTUP frames, as JSON.
+fn driver_config_report(startup_options: &[HashMap<String, String>]) -> serde_json::Value {
+    let report = startup_options
+        .iter()
+        .find_map(|opts| opts.get(options::DRIVER_CONFIG))
+        .expect("no STARTUP frame has a DRIVER_CONFIG option");
+    serde_json::from_str(report).unwrap()
+}
+
+/// The report must describe the policy inside a logging retry policy, not only
+/// give the name of the logging policy.
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn driver_config_describes_the_wrapped_retry_policy() {
+    setup_tracing();
+
+    let (startup_options, ()) = startup_options_of_new_session(
+        |cluster| unsafe {
+            // Not the default policy, so the test can tell the child policy
+            // from the default.
+            let child_policy = cass_retry_policy_downgrading_consistency_new();
+            let logging_policy = cass_retry_policy_logging_new(child_policy.borrow());
+            cass_cluster_set_retry_policy(cluster, logging_policy.borrow());
+            cass_retry_policy_free(logging_policy);
+            cass_retry_policy_free(child_policy);
+        },
+        |_session| {},
+    )
+    .await;
+
+    let report = driver_config_report(&startup_options);
+
+    assert_eq!(
+        report["query"]["retry"]["policy"]["type"],
+        "downgrading-consistency"
+    );
 }

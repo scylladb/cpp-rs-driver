@@ -26,6 +26,17 @@ impl RetryPolicy for CassLoggingRetryPolicy {
             child_session: self.child_policy.new_session(),
         })
     }
+
+    /// Returns the child policy, not this wrapper.
+    ///
+    /// Only the driver configuration report of Rust Driver calls this function.
+    /// It describes the built-in policies of Rust Driver precisely, but of any
+    /// other policy it gives only the name. Logging changes no retry decision,
+    /// so the child policy describes the retries completely. The report has no
+    /// field for logging.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.child_policy.as_any()
+    }
 }
 
 impl RetrySession for CassLoggingRetrySession {
@@ -84,6 +95,24 @@ impl RetryPolicy for CassRetryPolicy {
             #[cfg(cpp_integration_testing)]
             Self::Ignoring(policy) => policy.new_session(),
         }
+    }
+
+    /// Returns the result of `as_any()` of the policy inside the variant, so
+    /// that the driver configuration report of Rust Driver can recognize it.
+    ///
+    /// For `Logging`, the result is the child policy of the logging policy,
+    /// because `CassLoggingRetryPolicy::as_any()` returns its child policy.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        let child: &dyn RetryPolicy = match self {
+            Self::Default(policy) => policy.as_ref(),
+            Self::Fallthrough(policy) => policy.as_ref(),
+            Self::DowngradingConsistency(policy) => policy.as_ref(),
+            Self::Logging(policy) => policy.as_ref(),
+            #[cfg(cpp_integration_testing)]
+            Self::Ignoring(policy) => policy.as_ref(),
+        };
+
+        child.as_any()
     }
 }
 
