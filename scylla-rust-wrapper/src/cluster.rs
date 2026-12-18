@@ -21,6 +21,9 @@ use openssl::ssl::SslContextBuilder;
 use openssl_sys::SSL_CTX_up_ref;
 use rand::seq::SliceRandom;
 use scylla::authentication::PlainTextAuthenticator;
+use scylla::client::client_routes::{
+    ClientRoutesConfig, ClientRoutesConfigError, ClientRoutesProxy,
+};
 use scylla::client::execution_profile::ExecutionProfileBuilder;
 use scylla::client::session::SessionConfig;
 use scylla::client::{PoolSize, SelfIdentity, WriteCoalescingDelay};
@@ -116,6 +119,7 @@ pub struct CassCluster {
 
     client_id: Option<uuid::Uuid>,
     shuffle_contact_points: bool,
+    client_routes_proxies: Vec<ClientRoutesProxy>,
 }
 
 impl CassCluster {
@@ -211,6 +215,20 @@ impl CassCluster {
                 username.clone(),
                 password.clone(),
             )));
+        }
+
+        if !self.client_routes_proxies.is_empty() {
+            let Ok(client_routes_config) =
+                ClientRoutesConfig::new(self.client_routes_proxies.clone()).map_err(|err| {
+                    #[deny(clippy::wildcard_enum_match_arm)]
+                    match err {
+                        ClientRoutesConfigError::EmptyConnectionIds => {
+                            unreachable!("the list of Client Routes proxies is not empty")
+                        }
+                        _ => unreachable!("clippy testifies that the match is exhaustive"),
+                    }
+                });
+            session_config.client_routes_config = Some(client_routes_config);
         }
 
         async move {
@@ -377,12 +395,131 @@ pub unsafe extern "C" fn cass_cluster_new() -> CassOwnedExclusivePtr<CassCluster
         load_balancing_config: Default::default(),
         client_id: None,
         shuffle_contact_points: true,
+        client_routes_proxies: Vec::new(),
     }))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cass_cluster_free(cluster: CassOwnedExclusivePtr<CassCluster, CMut>) {
     BoxFFI::free(cluster);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cass_cluster_add_client_routes_proxy(
+    cluster: CassBorrowedExclusivePtr<CassCluster, CMut>,
+    connection_id: CassStrNulTerminated<'_>,
+) -> CassError {
+    let (connection_id, connection_id_length) = unsafe { connection_id.as_len_delimited() };
+    unsafe { cass_cluster_add_client_routes_proxy_n(cluster, connection_id, connection_id_length) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cass_cluster_add_client_routes_proxy_n(
+    cluster: CassBorrowedExclusivePtr<CassCluster, CMut>,
+    connection_id: CassStrLenDelimited<'_>,
+    connection_id_length: CassStrLen,
+) -> CassError {
+    unsafe { add_client_routes_proxy(cluster, connection_id, connection_id_length, None) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cass_cluster_add_client_routes_proxy_with_hostname_override(
+    cluster: CassBorrowedExclusivePtr<CassCluster, CMut>,
+    connection_id: CassStrNulTerminated<'_>,
+    hostname_override: CassStrNulTerminated<'_>,
+) -> CassError {
+    let (connection_id, connection_id_length) = unsafe { connection_id.as_len_delimited() };
+    let (hostname_override, hostname_override_length) =
+        unsafe { hostname_override.as_len_delimited() };
+    unsafe {
+        cass_cluster_add_client_routes_proxy_with_hostname_override_n(
+            cluster,
+            connection_id,
+            connection_id_length,
+            hostname_override,
+            hostname_override_length,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cass_cluster_add_client_routes_proxy_with_hostname_override_n(
+    cluster: CassBorrowedExclusivePtr<CassCluster, CMut>,
+    connection_id: CassStrLenDelimited<'_>,
+    connection_id_length: CassStrLen,
+    hostname_override: CassStrLenDelimited<'_>,
+    hostname_override_length: CassStrLen,
+) -> CassError {
+    // The function name promises an override. So a null or empty one is
+    // likely a configuration error, and the user must see it.
+    let hostname_override = match unsafe { hostname_override.to_str(hostname_override_length) } {
+        Ok("") => {
+            tracing::error!("Provided empty Client Routes hostname override!");
+            return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+        }
+        Ok(hostname_override) => Some(hostname_override.to_owned()),
+        Err(PtrToStrError::NullPointer) => {
+            tracing::error!("Provided null Client Routes hostname override pointer!");
+            return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+        }
+        Err(PtrToStrError::InvalidUtf8(_)) => {
+            tracing::error!("Provided non-UTF8 Client Routes hostname override!");
+            return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+        }
+    };
+
+    unsafe {
+        add_client_routes_proxy(
+            cluster,
+            connection_id,
+            connection_id_length,
+            hostname_override,
+        )
+    }
+}
+
+/// The shared body of the `cass_cluster_add_client_routes_proxy*` functions.
+unsafe fn add_client_routes_proxy(
+    cluster: CassBorrowedExclusivePtr<CassCluster, CMut>,
+    connection_id: CassStrLenDelimited<'_>,
+    connection_id_length: CassStrLen,
+    hostname_override: Option<String>,
+) -> CassError {
+    let Some(cluster) = BoxFFI::as_mut_ref(cluster) else {
+        tracing::error!("Provided null cluster pointer to cass_cluster_add_client_routes_proxy*!");
+        return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+    };
+
+    // Session::connect rejects this combination too. Reject it here as well,
+    // so that the error is reported where the user made it.
+    if cluster.session_config.tls_context.is_some() {
+        tracing::error!("Client Routes is not supported together with TLS!");
+        return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+    }
+
+    let connection_id = match unsafe { connection_id.to_str(connection_id_length) } {
+        Ok("") => {
+            tracing::error!("Provided empty Client Routes connection ID!");
+            return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+        }
+        Ok(connection_id) => connection_id.to_owned(),
+        Err(PtrToStrError::NullPointer) => {
+            tracing::error!("Provided null Client Routes connection ID pointer!");
+            return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+        }
+        Err(PtrToStrError::InvalidUtf8(_)) => {
+            tracing::error!("Provided non-UTF8 Client Routes connection ID!");
+            return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+        }
+    };
+
+    let proxy = ClientRoutesProxy::new_with_connection_id(connection_id);
+    let proxy = match hostname_override {
+        Some(hostname) => proxy.with_overridden_hostname(hostname),
+        None => proxy,
+    };
+    cluster.client_routes_proxies.push(proxy);
+    CassError::CASS_OK
 }
 
 #[unsafe(no_mangle)]
@@ -1364,6 +1501,14 @@ pub unsafe extern "C" fn cass_cluster_set_ssl(
     // Reference count is increased as tokio_openssl will try to free `ssl_context` when calling `SSL_free`.
     unsafe { SSL_CTX_up_ref(cass_ssl.ssl_context) };
 
+    // This function cannot return an error. Session::connect rejects the
+    // configuration later.
+    if !cluster_from_raw.client_routes_proxies.is_empty() {
+        tracing::error!(
+            "TLS is not supported together with Client Routes! The session connection will fail."
+        );
+    }
+
     cluster_from_raw.session_config.tls_context = Some(ssl_context_builder.build().into());
 }
 
@@ -1828,11 +1973,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        argconv::make_c_str,
+        argconv::{CassStrLen, CassStrLenDelimited, make_c_str},
         cass_error::CassError,
         exec_profile::{cass_execution_profile_free, cass_execution_profile_new},
+        future::{cass_future_error_code, cass_future_free},
+        session::{cass_session_connect, cass_session_free, cass_session_new},
+        ssl::{cass_ssl_free, cass_ssl_new},
     };
     use assert_matches::assert_matches;
+    use scylla::cluster::KnownNode;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::{
         collections::HashSet,
@@ -1899,6 +2048,304 @@ mod tests {
                 inherited_profile.get_serial_consistency(),
                 Some(SerialConsistency::Serial)
             );
+        }
+    }
+
+    /// Builds the SessionConfig that cass_session_connect would use.
+    async fn built_session_config(
+        cluster_raw: &CassOwnedExclusivePtr<CassCluster, CMut>,
+    ) -> SessionConfig {
+        BoxFFI::as_ref(cluster_raw.borrow())
+            .unwrap()
+            .build_session_config()
+            .await
+    }
+
+    #[tokio::test]
+    async fn test_client_routes_proxy_configuration() {
+        setup_tracing();
+
+        unsafe {
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy(
+                    BoxFFI::null_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-id"),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override(
+                    BoxFFI::null_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-id"),
+                    CassStrNulTerminated::from_cstr(c"proxy.example"),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+
+            let mut cluster_raw = cass_cluster_new();
+            let session_config = built_session_config(&cluster_raw).await;
+            assert!(session_config.client_routes_config.is_none());
+            assert!(!session_config.disallow_shard_aware_port);
+
+            let invalid_utf8_connection_id = [0xff, 0];
+            let invalid_connection_ids: [*const c_char; 3] = [
+                std::ptr::null(),
+                c"".as_ptr(),
+                invalid_utf8_connection_id.as_ptr().cast(),
+            ];
+            for invalid_connection_id in invalid_connection_ids {
+                assert_cass_error_eq!(
+                    cass_cluster_add_client_routes_proxy(
+                        cluster_raw.borrow_mut(),
+                        CassStrNulTerminated::from_raw(invalid_connection_id),
+                    ),
+                    CassError::CASS_ERROR_LIB_BAD_PARAMS
+                );
+                assert_cass_error_eq!(
+                    cass_cluster_add_client_routes_proxy_with_hostname_override(
+                        cluster_raw.borrow_mut(),
+                        CassStrNulTerminated::from_raw(invalid_connection_id),
+                        CassStrNulTerminated::from_cstr(c"proxy.example"),
+                    ),
+                    CassError::CASS_ERROR_LIB_BAD_PARAMS
+                );
+            }
+            assert!(
+                BoxFFI::as_ref(cluster_raw.borrow())
+                    .unwrap()
+                    .client_routes_proxies
+                    .is_empty()
+            );
+
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-1"),
+                ),
+                CassError::CASS_OK
+            );
+
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_n(
+                    cluster_raw.borrow_mut(),
+                    CassStrLenDelimited::from_raw(b"connection-2-ignored".as_ptr().cast()),
+                    CassStrLen::from_raw("connection-2".len().try_into().unwrap()),
+                ),
+                CassError::CASS_OK
+            );
+
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-3"),
+                    CassStrNulTerminated::from_cstr(c"192.0.2.10"),
+                ),
+                CassError::CASS_OK
+            );
+
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override_n(
+                    cluster_raw.borrow_mut(),
+                    CassStrLenDelimited::from_raw(b"connection-4-ignored".as_ptr().cast()),
+                    CassStrLen::from_raw("connection-4".len().try_into().unwrap()),
+                    CassStrLenDelimited::from_raw(b"proxy.example-ignored".as_ptr().cast()),
+                    CassStrLen::from_raw("proxy.example".len().try_into().unwrap()),
+                ),
+                CassError::CASS_OK
+            );
+
+            // ClientRoutesConfig has no PartialEq and no getters, so compare the Debug output.
+            let expected_config = ClientRoutesConfig::new(vec![
+                ClientRoutesProxy::new_with_connection_id("connection-1".to_owned()),
+                ClientRoutesProxy::new_with_connection_id("connection-2".to_owned()),
+                ClientRoutesProxy::new_with_connection_id("connection-3".to_owned())
+                    .with_overridden_hostname("192.0.2.10".to_owned()),
+                ClientRoutesProxy::new_with_connection_id("connection-4".to_owned())
+                    .with_overridden_hostname("proxy.example".to_owned()),
+            ])
+            .unwrap();
+            let session_config = built_session_config(&cluster_raw).await;
+            assert_eq!(
+                format!("{:?}", session_config.client_routes_config),
+                format!("{:?}", Some(expected_config))
+            );
+            assert!(!session_config.disallow_shard_aware_port);
+
+            // The override functions need an override.
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-7"),
+                    CassStrNulTerminated::from_raw(std::ptr::null()),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-7"),
+                    CassStrNulTerminated::from_cstr(c""),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override_n(
+                    cluster_raw.borrow_mut(),
+                    CassStrLenDelimited::from_raw(b"connection-7".as_ptr().cast()),
+                    CassStrLen::from_raw("connection-7".len().try_into().unwrap()),
+                    CassStrLenDelimited::null(),
+                    CassStrLen::from_raw(0),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+
+            let invalid_utf8 = [0xff];
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override_n(
+                    cluster_raw.borrow_mut(),
+                    CassStrLenDelimited::from_raw(b"connection-7".as_ptr().cast()),
+                    CassStrLen::from_raw("connection-7".len().try_into().unwrap()),
+                    CassStrLenDelimited::from_raw(invalid_utf8.as_ptr().cast()),
+                    CassStrLen::from_raw(1),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override_n(
+                    cluster_raw.borrow_mut(),
+                    CassStrLenDelimited::from_raw(b"connection-7".as_ptr().cast()),
+                    CassStrLen::from_raw("connection-7".len().try_into().unwrap()),
+                    CassStrLenDelimited::null(),
+                    CassStrLen::from_raw(1),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+            assert_eq!(
+                BoxFFI::as_ref(cluster_raw.borrow())
+                    .unwrap()
+                    .client_routes_proxies
+                    .len(),
+                4
+            );
+
+            cass_cluster_free(cluster_raw);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_client_routes_preserves_common_session_configuration() {
+        setup_tracing();
+
+        unsafe {
+            let mut cluster_raw = cass_cluster_new();
+            assert_cass_error_eq!(
+                cass_cluster_set_contact_points(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"seed.example"),
+                ),
+                CassError::CASS_OK
+            );
+            cass_cluster_set_port(cluster_raw.borrow_mut(), 19042);
+            cass_cluster_set_connect_timeout(cluster_raw.borrow_mut(), 1234);
+            cass_cluster_set_tcp_nodelay(cluster_raw.borrow_mut(), cass_false);
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-id"),
+                    CassStrNulTerminated::from_cstr(c"proxy.example"),
+                ),
+                CassError::CASS_OK
+            );
+
+            let config = built_session_config(&cluster_raw).await;
+
+            assert_eq!(
+                config.known_nodes,
+                [KnownNode::Hostname("seed.example:19042".to_owned())]
+            );
+            assert_eq!(config.connect_timeout, Duration::from_millis(1234));
+            assert!(!config.tcp_nodelay);
+            assert!(config.client_routes_config.is_some());
+            assert!(!config.disallow_shard_aware_port);
+
+            cass_cluster_free(cluster_raw);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_client_routes_proxy_rejected_when_tls_is_set() {
+        setup_tracing();
+
+        unsafe {
+            let mut cluster_raw = cass_cluster_new();
+            let ssl = cass_ssl_new();
+            cass_cluster_set_ssl(cluster_raw.borrow_mut(), ssl.borrow());
+
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-id"),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy_with_hostname_override(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-id"),
+                    CassStrNulTerminated::from_cstr(c"proxy.example"),
+                ),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+
+            let cluster = BoxFFI::as_ref(cluster_raw.borrow()).unwrap();
+            assert!(cluster.client_routes_proxies.is_empty());
+            assert!(
+                built_session_config(&cluster_raw)
+                    .await
+                    .client_routes_config
+                    .is_none()
+            );
+
+            cass_ssl_free(ssl);
+            cass_cluster_free(cluster_raw);
+        }
+    }
+
+    #[test]
+    fn test_client_routes_rejects_tls_when_connecting() {
+        setup_tracing();
+
+        unsafe {
+            let mut cluster_raw = cass_cluster_new();
+            assert_cass_error_eq!(
+                cass_cluster_set_contact_points(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"seed.example"),
+                ),
+                CassError::CASS_OK
+            );
+            assert_cass_error_eq!(
+                cass_cluster_add_client_routes_proxy(
+                    cluster_raw.borrow_mut(),
+                    CassStrNulTerminated::from_cstr(c"connection-id"),
+                ),
+                CassError::CASS_OK
+            );
+            let ssl = cass_ssl_new();
+            cass_cluster_set_ssl(cluster_raw.borrow_mut(), ssl.borrow());
+
+            let session_raw = cass_session_new();
+            let connect_future =
+                cass_session_connect(session_raw.borrow(), cluster_raw.borrow().into_c_const());
+            assert_cass_error_eq!(
+                cass_future_error_code(connect_future.borrow()),
+                CassError::CASS_ERROR_LIB_BAD_PARAMS
+            );
+
+            cass_future_free(connect_future);
+            cass_session_free(session_raw);
+            cass_ssl_free(ssl);
+            cass_cluster_free(cluster_raw);
         }
     }
 

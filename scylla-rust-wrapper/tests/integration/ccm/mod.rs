@@ -8,6 +8,10 @@
 
 use scylla_ccm_bridge::CLUSTER_VERSION;
 
+// Uses `scylladb::api::integration_testing`, which exists only with this cfg.
+// The `make` targets that run the integration tests set it.
+#[cfg(cpp_integration_testing)]
+mod client_routes;
 mod data_types;
 mod tls;
 mod vector_nesting;

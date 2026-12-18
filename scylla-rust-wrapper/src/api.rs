@@ -49,6 +49,10 @@ pub mod cluster {
     #[rustfmt::skip]
     pub use crate::cluster::{
         CassCluster,
+        cass_cluster_add_client_routes_proxy,
+        cass_cluster_add_client_routes_proxy_n,
+        cass_cluster_add_client_routes_proxy_with_hostname_override,
+        cass_cluster_add_client_routes_proxy_with_hostname_override_n,
         cass_cluster_free,
         cass_cluster_new,
         cass_cluster_set_application_name,
@@ -1019,6 +1023,7 @@ pub mod integration_testing {
         testing_future_get_attempted_hosts,
         testing_future_get_host,
         testing_retry_policy_ignoring_new,
+        testing_session_wait_for_pools_connected,
         testing_statement_set_recording_history_listener,
         testing_statement_set_sleeping_history_listener,
     };
