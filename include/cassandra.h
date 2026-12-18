@@ -2877,7 +2877,13 @@ cass_cluster_set_application_version_n(CassCluster* cluster,
  * aid in debugging issues with large clusters where there are a lot of client
  * connections.
  *
- * Default: UUID v4 generated (@see cass_session_get_client_id())
+ * All sessions that connect with this cluster have this client ID.
+ *
+ * <b>Default:</b> not set. In this case, the driver does not send a client ID
+ * to the server, and cass_session_get_client_id() returns a zero UUID.
+ *
+ * <b>Note:</b> The legacy ScyllaDB CPP Driver generates a random client ID for
+ * each session by default, and sends it to the server. This driver does not.
  *
  * @public @memberof CassCluster
  *
@@ -3149,10 +3155,16 @@ cass_session_get_speculative_execution_metrics(const CassSession* session,
 /**
  * Get the client id.
  *
+ * This is the client ID that the driver sends to the server. The session takes
+ * it from the cluster when it connects (@see cass_cluster_set_client_id()).
+ *
  * @public @memberof CassSession
  *
  * @param[in] session
- * @return Client id.
+ * @return Client id, or a zero UUID if there is none. There is no client ID
+ * before the first connect, or if the cluster of the last connect has no client
+ * ID. The function also returns a zero UUID if the session is NULL, or if it is
+ * currently connecting or closing.
  */
 CASS_EXPORT CassUuid
 cass_session_get_client_id(CassSession* session);

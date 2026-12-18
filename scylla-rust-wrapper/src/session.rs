@@ -117,10 +117,9 @@ impl CassConnectedSession {
             ));
         }
 
-        if let Some(cluster_client_id) = cluster_client_id {
-            // If the user set a client id, use it instead of the random one.
-            session_guard.client_id = cluster_client_id;
-        }
+        // The driver sends `CLIENT_ID` only if the cluster has a client ID. So take
+        // `None` too: the getter must not return the ID of a previous connect.
+        session_guard.client_id = cluster_client_id;
 
         let mut session_config = session_config_fut.await;
         let default_profile = session_config.default_execution_profile_handle.to_profile();
@@ -210,10 +209,11 @@ pub struct CassSessionInner {
     // This is an `Option` to allow the session to be closed.
     // If it is `None`, the session is closed.
     connected: Option<CassConnectedSession>,
-    // This is the same that the CPP Driver does: it generates a random UUID v4
-    // and stores it in the session. Upon connection, if the CassCluster
-    // has a client_id set, it will be used instead.
-    client_id: uuid::Uuid,
+    // The client ID of the `CassCluster` of the last connect, if the user set one.
+    // The legacy CPP Driver generates a random UUID v4 by default and sends it to
+    // the server. We do not, because the client ID belongs to the application. To
+    // identify a session, Rust Driver already sends a random `SESSION_ID`.
+    client_id: Option<uuid::Uuid>,
 }
 
 pub type CassSession = RwLock<CassSessionInner>;
@@ -228,7 +228,7 @@ pub unsafe extern "C" fn cass_session_new() -> CassOwnedSharedPtr<CassSession, C
 
     let session = Arc::new(RwLock::new(CassSessionInner {
         connected: None,
-        client_id: uuid::Uuid::new_v4(),
+        client_id: None,
     }));
     ArcFFI::into_ptr(session)
 }
@@ -686,8 +686,7 @@ pub unsafe extern "C" fn cass_session_get_client_id(
         return uuid::Uuid::nil().into();
     };
 
-    let client_id: uuid::Uuid = session_guard.client_id;
-    client_id.into()
+    session_guard.client_id.unwrap_or(uuid::Uuid::nil()).into()
 }
 
 #[unsafe(no_mangle)]

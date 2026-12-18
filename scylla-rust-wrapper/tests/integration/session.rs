@@ -572,8 +572,10 @@ async fn test_cass_session_get_client_id_on_disconnected_session() {
             unsafe {
                 let session_raw = cass_session_new();
 
-                // Check that we can get a client ID from a disconnected session.
-                let _random_client_id = cass_session_get_client_id(session_raw.borrow());
+                // Check that we can call the getter on a disconnected session.
+                let session_client_id = cass_session_get_client_id(session_raw.borrow());
+                // No client ID is set, so the getter returns a zero UUID.
+                assert_eq!(uuid::Uuid::from(session_client_id), uuid::Uuid::nil());
 
                 let mut cluster_raw = cass_cluster_new();
                 let contact_points = proxy_uris_to_contact_points(proxy_uris);
@@ -600,10 +602,30 @@ async fn test_cass_session_get_client_id_on_disconnected_session() {
                 assert_eq!(session_client_id, cluster_client_id);
 
                 // Verify that we can still get a client ID after disconnecting.
+                cass_future_wait_check_and_free(cass_session_close(session_raw.borrow()));
                 let session_client_id = cass_session_get_client_id(session_raw.borrow());
                 assert_eq!(session_client_id, cluster_client_id);
 
+                // Connect again, with a cluster that has no client ID.
+                let mut cluster_without_id_raw = cass_cluster_new();
+                assert_cass_error_eq(
+                    cass_cluster_set_contact_points(
+                        cluster_without_id_raw.borrow_mut(),
+                        CassStrNulTerminated::from_raw(contact_points.as_ptr()),
+                    ),
+                    CassError::CASS_OK,
+                );
+                cass_future_wait_check_and_free(cass_session_connect(
+                    session_raw.borrow(),
+                    cluster_without_id_raw.borrow().into_c_const(),
+                ));
+                // The getter does not return the client ID of the previous connect,
+                // because the driver does not send it on the new connections.
+                let session_client_id = cass_session_get_client_id(session_raw.borrow());
+                assert_eq!(uuid::Uuid::from(session_client_id), uuid::Uuid::nil());
+
                 cass_session_free(session_raw);
+                cass_cluster_free(cluster_without_id_raw);
                 cass_cluster_free(cluster_raw);
             }
 

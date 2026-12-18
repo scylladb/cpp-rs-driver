@@ -1,0 +1,160 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use scylla_cql::frame::request::options;
+use scylla_cql::frame::types;
+use scylla_proxy::{
+    Condition, ProxyError, Reaction as _, RequestFrame, RequestOpcode, RequestReaction,
+    RequestRule, ResponseFrame, RunningProxy, WorkerError,
+};
+use scylladb::{
+    api::{
+        cluster::{
+            CassCluster, cass_cluster_free, cass_cluster_new, cass_cluster_set_client_id,
+            cass_cluster_set_contact_points,
+        },
+        error::CassError,
+        session::{
+            CassSession, cass_session_connect, cass_session_free, cass_session_get_client_id,
+            cass_session_new,
+        },
+        uuid::CassUuid,
+    },
+    argconv::{CMut, CassBorrowedExclusivePtr, CassBorrowedSharedPtr, CassStrNulTerminated},
+};
+use tokio::sync::mpsc;
+use tracing::instrument::WithSubscriber as _;
+
+use crate::utils::{
+    assert_cass_error_eq, cass_future_wait_check_and_free, mock_init_rules,
+    proxy_uris_to_contact_points, setup_tracing, test_with_dry_mode_cluster,
+};
+
+/// Connects a session to a single-node dry-mode proxy:
+/// - Before the connect, the test calls `configure_cluster` on the cluster.
+/// - After the connect, the test calls `inspect_session` on the session.
+///
+/// Returns the options of the STARTUP frames that the driver sent until
+/// `cass_session_connect()` completed, and the value of `inspect_session`.
+///
+/// The returned frames include the frame of the control connection:
+/// - The session waits for the control connection before it completes the connect.
+/// - The proxy sends the feedback before it replies to STARTUP.
+async fn startup_options_of_new_session<T: Send + 'static>(
+    configure_cluster: impl FnOnce(CassBorrowedExclusivePtr<'_, CassCluster, CMut>) + Send + 'static,
+    inspect_session: impl FnOnce(CassBorrowedSharedPtr<'_, CassSession, CMut>) -> T + Send + 'static,
+) -> (Vec<HashMap<String, String>>, T) {
+    let (startup_tx, mut startup_rx) = mpsc::unbounded_channel();
+
+    // The proxy applies only the first rule that matches. So this rule must
+    // reply to STARTUP itself, and it must come before `mock_init_rules()`.
+    let rules = || {
+        std::iter::once(RequestRule(
+            Condition::RequestOpcode(RequestOpcode::Startup),
+            RequestReaction::forge_response(Arc::new(|frame: RequestFrame| {
+                ResponseFrame::forged_ready(frame.params)
+            }))
+            .with_feedback_when_performed(startup_tx.clone()),
+        ))
+        .chain(mock_init_rules())
+    };
+
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+
+    let res = test_with_dry_mode_cluster(
+        rules,
+        move |proxy_uris: [String; 1], proxy: RunningProxy| {
+            unsafe {
+                let mut cluster_raw = cass_cluster_new();
+                let contact_points = proxy_uris_to_contact_points(proxy_uris);
+                assert_cass_error_eq(
+                    cass_cluster_set_contact_points(
+                        cluster_raw.borrow_mut(),
+                        CassStrNulTerminated::from_raw(contact_points.as_ptr()),
+                    ),
+                    CassError::CASS_OK,
+                );
+                configure_cluster(cluster_raw.borrow_mut());
+
+                let session_raw = cass_session_new();
+                cass_future_wait_check_and_free(cass_session_connect(
+                    session_raw.borrow(),
+                    cluster_raw.borrow().into_c_const(),
+                ));
+                let inspected = inspect_session(session_raw.borrow());
+
+                let mut startup_options = Vec::new();
+                while let Ok((frame, _shard)) = startup_rx.try_recv() {
+                    startup_options.push(types::read_string_map(&mut &*frame.body).unwrap());
+                }
+                result_tx.send((startup_options, inspected)).unwrap();
+
+                cass_session_free(session_raw);
+                cass_cluster_free(cluster_raw);
+            }
+
+            proxy
+        },
+    )
+    .with_current_subscriber()
+    .await;
+
+    match res {
+        Ok(()) => (),
+        Err(ProxyError::Worker(WorkerError::DriverDisconnected(_))) => (),
+        Err(err) => panic!("{}", err),
+    }
+
+    let (startup_options, inspected) = result_rx.recv().unwrap();
+
+    // Without any frame, a check that applies to all frames passes trivially.
+    assert!(
+        !startup_options.is_empty(),
+        "the proxy got no STARTUP frame"
+    );
+
+    (startup_options, inspected)
+}
+
+/// The client ID belongs to the application. So if the application does not set
+/// a client ID, the driver does not send `CLIENT_ID`.
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn unset_client_id_is_not_sent() {
+    setup_tracing();
+
+    let (startup_options, client_id) = startup_options_of_new_session(
+        |_cluster| {},
+        |session| unsafe { cass_session_get_client_id(session) },
+    )
+    .await;
+
+    for opts in &startup_options {
+        assert_eq!(opts.get(options::CLIENT_ID), None);
+    }
+    // A zero UUID means that the server got no client ID.
+    assert_eq!(uuid::Uuid::from(client_id), uuid::Uuid::nil());
+}
+
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn client_id_of_cluster_is_sent() {
+    setup_tracing();
+
+    let cluster_client_id = CassUuid {
+        time_and_version: 2137,
+        clock_seq_and_node: 7312,
+    };
+
+    let (startup_options, session_client_id) = startup_options_of_new_session(
+        move |cluster| unsafe { cass_cluster_set_client_id(cluster, cluster_client_id) },
+        |session| unsafe { cass_session_get_client_id(session) },
+    )
+    .await;
+
+    assert_eq!(session_client_id, cluster_client_id);
+    let expected = uuid::Uuid::from(cluster_client_id).to_string();
+    for opts in &startup_options {
+        assert_eq!(opts.get(options::CLIENT_ID), Some(&expected));
+    }
+}
