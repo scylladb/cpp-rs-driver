@@ -1,8 +1,13 @@
 SHELL := bash
+.SHELLFLAGS := -ec
 .ONESHELL:
 
 MAKEFILE_PATH := $(abspath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 BUILD_DIR ?= ${MAKEFILE_PATH}/build
+SCYLLA_SMOKE_BUILD_DYNAMIC ?= OFF
+SCYLLA_SMOKE_BUILD_STATIC ?= OFF
+SMOKE_CMAKE_FLAGS := -DSCYLLA_SMOKE_BUILD_DYNAMIC=$(SCYLLA_SMOKE_BUILD_DYNAMIC) -DSCYLLA_SMOKE_BUILD_STATIC=$(SCYLLA_SMOKE_BUILD_STATIC)
+
 CMAKE_FLAGS ?=
 BUILD_TYPE ?= Release
 CMAKE_GENERATOR ?=
@@ -143,10 +148,10 @@ endef
 
 ifeq ($(OS_TYPE),windows)
 build-package:
-	@pwsh.exe -NoProfile -Command "\$$ErrorActionPreference = 'Stop'; \$$env:PKG_CONFIG_PATH = '$(DRIVER_INSTALL_PATH)/lib/pkgconfig'; cmake -S . -B '$(BUILD_DIR)' -G 'Visual Studio 17 2022' -A x64 -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_FLAGS); cmake --build '$(BUILD_DIR)' --config $(BUILD_TYPE); Push-Location '$(BUILD_DIR)'; foreach (\$$gen in '$(CPACK_GENERATORS)'.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) { cpack -G \$$gen -C $(BUILD_TYPE) }; Pop-Location"
+	@pwsh.exe -NoProfile -Command "\$$ErrorActionPreference = 'Stop'; \$$env:PKG_CONFIG_PATH = '$(DRIVER_INSTALL_PATH)/lib/pkgconfig;$(DRIVER_BUILD_DIR)/openssl-pkgconfig/$(BUILD_TYPE);' + \$$env:PKG_CONFIG_PATH; cmake -S . -B '$(BUILD_DIR)' -G 'Visual Studio 17 2022' -A x64 -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_FLAGS) $(SMOKE_CMAKE_FLAGS); if (\$$LASTEXITCODE -ne 0) { exit \$$LASTEXITCODE }; cmake --build '$(BUILD_DIR)' --config $(BUILD_TYPE); if (\$$LASTEXITCODE -ne 0) { exit \$$LASTEXITCODE }; Push-Location '$(BUILD_DIR)'; foreach (\$$gen in '$(CPACK_GENERATORS)'.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) { cpack -G \$$gen -C $(BUILD_TYPE); if (\$$LASTEXITCODE -ne 0) { exit \$$LASTEXITCODE } }; Pop-Location"
 else
 build-package:
-	cmake -S . -B $(BUILD_DIR) $(CMAKE_GENERATOR_FLAG) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_FLAGS) $(CMAKE_INSTALL_PREFIX_FLAG)
+	cmake -S . -B $(BUILD_DIR) $(CMAKE_GENERATOR_FLAG) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_FLAGS) $(SMOKE_CMAKE_FLAGS) $(CMAKE_INSTALL_PREFIX_FLAG)
 	cmake --build $(BUILD_DIR) --config $(BUILD_TYPE)
 	for generator in $(CPACK_GENERATORS); do \
 		(cd $(BUILD_DIR) && cpack -G $$generator -C $(BUILD_TYPE));\
@@ -167,9 +172,9 @@ endif
 .prepare-docker-windows:
 ifeq ($(OS_TYPE),windows)
 	@pwsh -NoProfile -Command " \
-		$$ErrorActionPreference = 'Stop'; \
-		$$dockerService = Get-Service -Name docker -ErrorAction SilentlyContinue; \
-		if (-not $$dockerService) { \
+		\$$ErrorActionPreference = 'Stop'; \
+		\$$dockerService = Get-Service -Name docker -ErrorAction SilentlyContinue; \
+		if (-not \$$dockerService) { \
 			Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force; \
 			Install-Module -Name DockerMsftProvider -Repository PSGallery -Force; \
 			Install-Package -Name docker -ProviderName DockerMsftProvider -Force; \
@@ -177,14 +182,18 @@ ifeq ($(OS_TYPE),windows)
 		try { \
 			Start-Service docker -ErrorAction Stop; \
 		} catch { \
-			Write-Warning \"Docker service failed to start: $$($$_.Exception.Message)\"; \
+			Write-Warning \"Docker service failed to start: \$$(\$$_.Exception.Message)\"; \
 		}"
 endif
 
+ifeq ($(strip $(SKIP_DOCKER_COMPOSE)),)
 ifeq ($(OS_TYPE),macos)
 .prepare-for-test: .prepare-docker-macos
 else ifeq ($(OS_TYPE),windows)
 .prepare-for-test: .prepare-docker-windows
+else
+.prepare-for-test:
+endif
 else
 .prepare-for-test:
 endif
@@ -303,7 +312,7 @@ install-driver-dev-dmg:
 	if [ "$${#dmg_files[@]}" -gt 1 ]; then echo "Found more than one driver dev DMG: $${dmg_files[@]}"; exit 1; fi
 	dmg="$${dmg_files[0]}"
 	mount_point=$$(mktemp -d)
-	hdiutil attach "$$dmg" -mountpoint "$$mount_point" -nobrowse
+	hdiutil attach "$$dmg" -mountpoint "$$mount_point" -nobrowse <<< "Y"
 	sudo mkdir -p /usr/local/include /usr/local/lib/pkgconfig
 	sudo cp -R "$$mount_point"/include/* /usr/local/include/ 2>/dev/null || true
 	sudo cp -R "$$mount_point"/lib/* /usr/local/lib/ 2>/dev/null || true
@@ -317,7 +326,7 @@ install-driver-dmg:
 	if [ "$${#dmg_files[@]}" -gt 1 ]; then echo "Found more than one driver DMG: $${dmg_files[@]}"; exit 1; fi
 	dmg="$${dmg_files[0]}"
 	mount_point=$$(mktemp -d)
-	hdiutil attach "$$dmg" -mountpoint "$$mount_point" -nobrowse
+	hdiutil attach "$$dmg" -mountpoint "$$mount_point" -nobrowse <<< "Y"
 	sudo mkdir -p /usr/local/lib
 	sudo cp -R "$$mount_point"/lib/* /usr/local/lib/ 2>/dev/null || true
 	hdiutil detach "$$mount_point"
@@ -330,7 +339,7 @@ install-app-dmg:
 	if [ "$${#dmg_files[@]}" -gt 1 ]; then echo "Found more than one smoke-app DMG: $${dmg_files[@]}"; exit 1; fi
 	dmg="$${dmg_files[0]}"
 	mount_point=$$(mktemp -d)
-	hdiutil attach "$$dmg" -mountpoint "$$mount_point" -nobrowse
+	hdiutil attach "$$dmg" -mountpoint "$$mount_point" -nobrowse <<< "Y"
 	sudo mkdir -p /usr/local/bin
 	sudo cp -R "$$mount_point"/bin/* /usr/local/bin/ 2>/dev/null || true
 	hdiutil detach "$$mount_point"
@@ -430,7 +439,7 @@ remove-driver-dmg:
 	sudo rm -f /usr/local/lib/libscylladb.* 2>/dev/null || true
 
 remove-app-dmg:
-	sudo rm -f /usr/local/bin/scylla-cpp-driver-smoke-test 2>/dev/null || true
+	sudo rm -f /usr/local/bin/scylla-cpp-driver-smoke-test /usr/local/bin/scylla-cpp-driver-smoke-test-static 2>/dev/null || true
 
 remove-app-msi:
 	@pwsh.exe -NoProfile -Command "\$$ErrorActionPreference = 'Stop'; \$$productName = 'Scylla CPP Driver Smoke Test'; \$$product = Get-CimInstance -ClassName Win32_Product | Where-Object { \$$_.Name -like \"*\$$productName*\" }; if (\$$product) { \$$product | ForEach-Object { \$$_.Uninstall() | Out-Null }; Write-Host \"Uninstalled \$$productName\" } else { Write-Host \"\$$productName not found - nothing to uninstall\" }"
@@ -464,39 +473,101 @@ endif
 # SKIP_DOCKER_COMPOSE: Set to 1 to skip docker-compose (use with external ScyllaDB)
 SCYLLA_HOST ?= 127.0.0.1
 SKIP_DOCKER_COMPOSE ?=
+# Windows CI can verify installed binary startup without a Linux container daemon.
+SCYLLA_SMOKE_STARTUP_ONLY ?= OFF
 
 ifeq ($(OS_TYPE),windows)
 test-app-package: .prepare-for-test
-	@pwsh.exe -NoProfile -Command "\$$ErrorActionPreference = 'Stop'; \$$composeFile = '${MAKEFILE_PATH}/../../tests/examples_cluster/docker-compose.yml'; function Cleanup { docker compose -f \$$composeFile down --remove-orphans 2>\$$null | Out-Null }; try { \$$dockerService = Get-Service -Name docker -ErrorAction SilentlyContinue; if (\$$dockerService -and \$$dockerService.Status -ne 'Running') { Start-Service docker }; docker compose -f \$$composeFile up -d --wait; \$$smokePath = '$(SMOKE_TEST_INSTALL_PATH)\bin\scylla-cpp-driver-smoke-test.exe'; if (-not (Test-Path \$$smokePath)) { throw 'Smoke-test binary not found at \$$smokePath' }; & \$$smokePath 172.43.0.2 } finally { Cleanup }"
+	@pwsh.exe -NoProfile -Command "\
+		\$$ErrorActionPreference = 'Stop'; \
+		\$$env:PATH = '$(DRIVER_INSTALL_PATH)/bin' + [IO.Path]::PathSeparator + \$$env:PATH; \
+		\$$composeFile = '${MAKEFILE_PATH}/../../tests/examples_cluster/docker-compose.yml'; \
+		\$$smokePaths = @(); \
+		if ('$(SCYLLA_SMOKE_BUILD_DYNAMIC)' -eq 'ON') { \
+			\$$smokePaths += '$(SMOKE_TEST_INSTALL_PATH)\bin\scylla-cpp-driver-smoke-test.exe'; \
+		}; \
+		if ('$(SCYLLA_SMOKE_BUILD_STATIC)' -eq 'ON') { \
+			\$$smokePaths += '$(SMOKE_TEST_INSTALL_PATH)\bin\scylla-cpp-driver-smoke-test-static.exe'; \
+		}; \
+		if (\$$smokePaths.Count -eq 0) { \
+			throw 'Enable a dynamic or static smoke test'; \
+		}; \
+		\$$useDocker = '$(SKIP_DOCKER_COMPOSE)' -eq ''; \
+		if ('$(SCYLLA_SMOKE_STARTUP_ONLY)' -eq 'ON' -and \$$useDocker) { throw 'Startup-only checks require SKIP_DOCKER_COMPOSE=1' }; \
+		function Cleanup { if (\$$useDocker) { docker compose -f \$$composeFile down --remove-orphans 2>\$$null | Out-Null } }; \
+		try { \
+			if (\$$useDocker) { \
+				\$$dockerService = Get-Service -Name docker -ErrorAction SilentlyContinue; \
+				if (\$$dockerService -and \$$dockerService.Status -ne 'Running') { Start-Service docker }; \
+				docker compose -f \$$composeFile up -d --wait; if (\$$LASTEXITCODE -ne 0) { exit \$$LASTEXITCODE }; \
+			}; \
+			foreach (\$$smokePath in \$$smokePaths) { \
+				if (-not (Test-Path \$$smokePath)) { throw \"Smoke-test binary not found at \$$smokePath\" }; \
+				if ('$(SCYLLA_SMOKE_STARTUP_ONLY)' -eq 'ON') { \
+					\$$process = [System.Diagnostics.Process]::new(); \
+					\$$process.StartInfo = [System.Diagnostics.ProcessStartInfo]::new((Get-Item \$$smokePath).FullName); \
+					\$$process.StartInfo.Arguments = '\"invalid host name\"'; \
+					\$$process.StartInfo.UseShellExecute = \$$false; \
+					\$$process.StartInfo.RedirectStandardOutput = \$$true; \$$process.StartInfo.RedirectStandardError = \$$true; \
+					try { \
+						[void]\$$process.Start(); \
+						\$$stdout = \$$process.StandardOutput.ReadToEndAsync(); \$$stderr = \$$process.StandardError.ReadToEndAsync(); \
+						if (-not \$$process.WaitForExit(20000)) { \$$process.Kill(\$$true); throw 'Smoke startup timed out' }; \
+						\$$output = \$$stdout.GetAwaiter().GetResult() + \$$stderr.GetAwaiter().GetResult(); \
+						Write-Host \$$output; \
+						if (\$$process.ExitCode -ne 1 -or -not \$$output.Contains('Failed to connect to cluster')) { throw \"Unexpected smoke startup result: exit \$$([int]\$$process.ExitCode)\" }; \
+					} finally { \$$process.Dispose() }; \
+				} else { \
+					\$$contactPoint = if (\$$useDocker) { '172.43.0.2' } else { '$(SCYLLA_HOST)' }; \
+					& \$$smokePath \$$contactPoint; if (\$$LASTEXITCODE -ne 0) { Write-Host \"Smoke-test failed: exit \$$LASTEXITCODE\"; exit \$$LASTEXITCODE }; \
+				}; \
+			} \
+		} finally { Cleanup }"
 else
 test-app-package: .prepare-for-test
-	@smoke_bin="$$(command -v scylla-cpp-driver-smoke-test || true)";\
-	if [ -z "$$smoke_bin" ] && [ "$(OS_TYPE)" = "macos" ] && command -v pkgutil >/dev/null 2>&1; then\
-		pkg_id="com.scylladb.cpp-rs-driver.smoke-app";\
-		pkg_ids="$$pkg_id $$(pkgutil --pkgs 2>/dev/null | awk '/scylla/ && /smoke/ {print}')";\
-		for candidate in $$pkg_ids; do\
-			pkg_path="$$(pkgutil --files "$$candidate" 2>/dev/null | awk '/scylla-cpp-driver-smoke-test$$/ {print "/"$$0; exit}')";\
-			if [ -n "$$pkg_path" ] && [ -x "$$pkg_path" ]; then\
-				smoke_bin="$$pkg_path";\
-				break;\
-			fi;\
-		done;\
+	@resolve_smoke_binary() {\
+		binary_name="$$1";\
+		smoke_bin="$$(command -v "$$binary_name" || true)";\
+		if [ -z "$$smoke_bin" ] && [ "$(OS_TYPE)" = "macos" ] && command -v pkgutil >/dev/null 2>&1; then\
+			pkg_id="com.scylladb.cpp-rs-driver.smoke-app";\
+			pkg_ids="$$pkg_id $$(pkgutil --pkgs 2>/dev/null | awk '/scylla/ && /smoke/ {print}')";\
+			for candidate in $$pkg_ids; do\
+				pkg_path="$$(pkgutil --files "$$candidate" 2>/dev/null | awk -v binary_name="$$binary_name" '$$0 ~ binary_name "$$" {print "/"$$0; exit}')";\
+				if [ -n "$$pkg_path" ] && [ -x "$$pkg_path" ]; then\
+					smoke_bin="$$pkg_path";\
+					break;\
+				fi;\
+			done;\
+		fi;\
+		if [ -z "$$smoke_bin" ] && [ "$(OS_TYPE)" = "macos" ]; then\
+			for candidate_dir in /usr/local/bin /opt/homebrew/bin /usr/bin /usr/local/sbin /opt/homebrew/sbin; do\
+				candidate="$$candidate_dir/$$binary_name";\
+				if [ -x "$$candidate" ]; then\
+					smoke_bin="$$candidate";\
+					break;\
+				fi;\
+			done;\
+		fi;\
+		if [ -z "$$smoke_bin" ]; then\
+			echo "$$binary_name not found in PATH" >&2;\
+			exit 1;\
+		fi;\
+		printf '%s\n' "$$smoke_bin";\
+	};\
+	smoke_bins=();\
+	if [ "$(SCYLLA_SMOKE_BUILD_DYNAMIC)" = "ON" ]; then\
+		smoke_bin="$$(resolve_smoke_binary scylla-cpp-driver-smoke-test)" || exit 1;\
+		smoke_bins+=("$$smoke_bin");\
 	fi;\
-	if [ -z "$$smoke_bin" ] && [ "$(OS_TYPE)" = "macos" ]; then\
-		for candidate in /usr/local/bin/scylla-cpp-driver-smoke-test /opt/homebrew/bin/scylla-cpp-driver-smoke-test /usr/bin/scylla-cpp-driver-smoke-test /usr/local/sbin/scylla-cpp-driver-smoke-test /opt/homebrew/sbin/scylla-cpp-driver-smoke-test; do\
-			if [ -x "$$candidate" ]; then\
-				smoke_bin="$$candidate";\
-				break;\
-			fi;\
-		done;\
+	if [ "$(SCYLLA_SMOKE_BUILD_STATIC)" = "ON" ]; then\
+		smoke_bin="$$(resolve_smoke_binary scylla-cpp-driver-smoke-test-static)" || exit 1;\
+		smoke_bins+=("$$smoke_bin");\
 	fi;\
-	if [ -z "$$smoke_bin" ]; then\
-		echo "scylla-cpp-driver-smoke-test not found in PATH";\
+	if [ "$${#smoke_bins[@]}" -eq 0 ]; then\
+		echo "Enable a dynamic or static smoke test";\
 		exit 1;\
 	fi;\
-	if [ -n "$(SKIP_DOCKER_COMPOSE)" ]; then\
-		"$$smoke_bin" $(SCYLLA_HOST);\
-	else\
+	if [ -z "$(SKIP_DOCKER_COMPOSE)" ]; then\
 		dc="";\
 		if docker compose version >/dev/null 2>&1; then\
 			dc="docker compose";\
@@ -513,6 +584,8 @@ test-app-package: .prepare-for-test
 		};\
 		trap cleanup EXIT;\
 		sudo $$dc -f ${MAKEFILE_PATH}/docker-compose.yml up -d --wait;\
+	fi;\
+	for smoke_bin in "$${smoke_bins[@]}"; do\
 		"$$smoke_bin" $(SCYLLA_HOST);\
-	fi
+	done
 endif

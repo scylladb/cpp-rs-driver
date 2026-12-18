@@ -66,7 +66,16 @@ endif()
 # OpenSSL
 #------------------------
 
+set(SCYLLA_OPENSSL_EXTERNAL_PROJECT OFF CACHE BOOL
+  "Whether Scylla builds OpenSSL via ExternalProject" FORCE)
+set(SCYLLA_OPENSSL_EXTERNAL_TARGET "" CACHE STRING
+  "Name of the ExternalProject target that builds OpenSSL" FORCE)
+
+set(SCYLLA_OPENSSL_ENABLED OFF CACHE BOOL
+  "Whether the configured build uses OpenSSL" FORCE)
 if(CASS_USE_OPENSSL)
+  set(SCYLLA_OPENSSL_ENABLED ON CACHE BOOL
+    "Whether the configured build uses OpenSSL" FORCE)
   if(NOT WIN32)
     set(_OPENSSL_ROOT_PATHS "${PROJECT_SOURCE_DIR}/lib/openssl/")
     set(_OPENSSL_ROOT_HINTS ${OPENSSL_ROOT_DIR} $ENV{OPENSSL_ROOT_DIR})
@@ -103,6 +112,8 @@ if(CASS_USE_OPENSSL)
     message(STATUS "${OPENSSL_NAME} version: v${OPENSSL_VERSION}")
   endif()
 
+  set(SCYLLA_OPENSSL_VERSION "${OPENSSL_VERSION}" CACHE STRING
+    "Version of the selected OpenSSL dependency" FORCE)
   set(CASS_INCLUDES ${CASS_INCLUDES} ${OPENSSL_INCLUDE_DIR})
   set(CASS_LIBS ${CASS_LIBS} ${OPENSSL_LIBRARIES})
 endif()

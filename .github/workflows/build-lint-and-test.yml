@@ -11,7 +11,7 @@ env:
   RUST_BACKTRACE: full
   RUST_LOG: trace
   # Should include `INTEGRATION_TEST_BIN` from the `Makefile`
-  # TODO: Remove `build/libscylladb.*` after https://github.com/scylladb/cpp-rs-driver/issues/164 is fixed.
+  # The regular integration build links the shared driver; cache it with the binary.
   INTEGRATION_TEST_BIN: |
     build/cassandra-integration-tests
     build/libscylladb.*
@@ -60,6 +60,12 @@ jobs:
 
       - name: Verify static driver links against OpenSSL 3.0 (issue #455)
         run: make verify-openssl-3.0-compat
+
+      - name: Build and list static integration tests
+        run: make build-static-integration-test-bin
+
+      - name: Test Windows build helper arguments and failures
+        run: PWSH=pwsh python3 ci/test_build_windows.py
 
       - name: Save integration test binary
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
