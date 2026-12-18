@@ -16,7 +16,7 @@ use scylladb::{
         error::CassError,
         session::{
             CassSession, cass_session_connect, cass_session_free, cass_session_get_client_id,
-            cass_session_new,
+            cass_session_get_session_id, cass_session_new,
         },
         uuid::CassUuid,
     },
@@ -157,4 +157,34 @@ async fn client_id_of_cluster_is_sent() {
     for opts in &startup_options {
         assert_eq!(opts.get(options::CLIENT_ID), Some(&expected));
     }
+}
+
+/// `cass_session_get_session_id()` returns the `SESSION_ID` that the session
+/// sent. Rust Driver tests that each connection of the session sends it.
+#[tokio::test]
+#[ntest::timeout(30000)]
+async fn session_id_of_session_is_sent() {
+    setup_tracing();
+
+    let (startup_options, (errcode, session_id)) = startup_options_of_new_session(
+        |_cluster| {},
+        |session| unsafe {
+            let mut session_id = CassUuid {
+                time_and_version: 0,
+                clock_seq_and_node: 0,
+            };
+            let errcode = cass_session_get_session_id(session.into_c_const(), &mut session_id);
+            (errcode, session_id)
+        },
+    )
+    .await;
+
+    assert_cass_error_eq(errcode, CassError::CASS_OK);
+    let expected = uuid::Uuid::from(session_id).to_string();
+    assert!(
+        startup_options
+            .iter()
+            .any(|opts| opts.get(options::SESSION_ID) == Some(&expected)),
+        "no STARTUP frame has the SESSION_ID of the session"
+    );
 }

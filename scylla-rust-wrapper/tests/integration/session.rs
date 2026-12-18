@@ -36,7 +36,7 @@ use scylladb::{
         session::{
             CassSession, cass_session_close, cass_session_connect, cass_session_execute,
             cass_session_execute_batch, cass_session_free, cass_session_get_client_id,
-            cass_session_new, cass_session_prepare,
+            cass_session_get_session_id, cass_session_new, cass_session_prepare,
         },
         statement::{
             CassStatement, cass_statement_free, cass_statement_new,
@@ -54,7 +54,7 @@ use tracing::instrument::WithSubscriber as _;
 use crate::utils::{
     assert_cass_error_eq, cass_future_wait_check_and_free, generic_drop_queries_rules,
     handshake_rules, make_c_str, mock_init_rules, proxy_uris_to_contact_points, setup_tracing,
-    test_with_3_node_dry_mode_cluster,
+    test_with_3_node_dry_mode_cluster, test_with_dry_mode_cluster,
 };
 
 #[tokio::test]
@@ -626,6 +626,103 @@ async fn test_cass_session_get_client_id_on_disconnected_session() {
 
                 cass_session_free(session_raw);
                 cass_cluster_free(cluster_without_id_raw);
+                cass_cluster_free(cluster_raw);
+            }
+
+            proxy
+        },
+    )
+    .with_current_subscriber()
+    .await;
+
+    match res {
+        Ok(()) => (),
+        Err(ProxyError::Worker(WorkerError::DriverDisconnected(_))) => (),
+        Err(err) => panic!("{}", err),
+    }
+}
+
+unsafe fn get_session_id(
+    session: CassBorrowedSharedPtr<CassSession, CConst>,
+) -> (CassError, CassUuid) {
+    let mut session_id = CassUuid {
+        time_and_version: 0,
+        clock_seq_and_node: 0,
+    };
+    let errcode = unsafe { cass_session_get_session_id(session, &mut session_id) };
+    (errcode, session_id)
+}
+
+#[tokio::test]
+#[ntest::timeout(5000)]
+async fn test_cass_session_get_session_id() {
+    setup_tracing();
+    let res = test_with_dry_mode_cluster(
+        mock_init_rules,
+        |proxy_uris: [String; 1], proxy: RunningProxy| {
+            unsafe {
+                let session_raw = cass_session_new();
+
+                // A null pointer is an error.
+                let mut session_id = CassUuid {
+                    time_and_version: 0,
+                    clock_seq_and_node: 0,
+                };
+                assert_cass_error_eq(
+                    cass_session_get_session_id(CassBorrowedSharedPtr::null(), &mut session_id),
+                    CassError::CASS_ERROR_LIB_BAD_PARAMS,
+                );
+                assert_cass_error_eq(
+                    cass_session_get_session_id(
+                        session_raw.borrow().into_c_const(),
+                        std::ptr::null_mut(),
+                    ),
+                    CassError::CASS_ERROR_LIB_BAD_PARAMS,
+                );
+
+                // A session that is not connected has no session ID.
+                let (errcode, _) = get_session_id(session_raw.borrow().into_c_const());
+                assert_cass_error_eq(errcode, CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE);
+
+                let mut cluster_raw = cass_cluster_new();
+                let contact_points = proxy_uris_to_contact_points(proxy_uris);
+                assert_cass_error_eq(
+                    cass_cluster_set_contact_points(
+                        cluster_raw.borrow_mut(),
+                        CassStrNulTerminated::from_raw(contact_points.as_ptr()),
+                    ),
+                    CassError::CASS_OK,
+                );
+
+                cass_future_wait_check_and_free(cass_session_connect(
+                    session_raw.borrow(),
+                    cluster_raw.borrow().into_c_const(),
+                ));
+                let (errcode, first_session_id) =
+                    get_session_id(session_raw.borrow().into_c_const());
+                assert_cass_error_eq(errcode, CassError::CASS_OK);
+
+                // The session ID does not change while the session is connected.
+                let (errcode, session_id) = get_session_id(session_raw.borrow().into_c_const());
+                assert_cass_error_eq(errcode, CassError::CASS_OK);
+                assert_eq!(session_id, first_session_id);
+
+                // A closed session has no session ID.
+                cass_future_wait_check_and_free(cass_session_close(session_raw.borrow()));
+                let (errcode, _) = get_session_id(session_raw.borrow().into_c_const());
+                assert_cass_error_eq(errcode, CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE);
+
+                // Each connect makes a new session ID.
+                cass_future_wait_check_and_free(cass_session_connect(
+                    session_raw.borrow(),
+                    cluster_raw.borrow().into_c_const(),
+                ));
+                let (errcode, second_session_id) =
+                    get_session_id(session_raw.borrow().into_c_const());
+                assert_cass_error_eq(errcode, CassError::CASS_OK);
+                assert_ne!(second_session_id, first_session_id);
+
+                cass_session_free(session_raw);
                 cass_cluster_free(cluster_raw);
             }
 

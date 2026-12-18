@@ -3169,6 +3169,36 @@ cass_session_get_speculative_execution_metrics(const CassSession* session,
 CASS_EXPORT CassUuid
 cass_session_get_client_id(CassSession* session);
 
+/**
+ * Gets the session ID. The session sends the session ID to the server in
+ * the SESSION_ID option of the STARTUP message.
+ *
+ * ScyllaDB shows SESSION_ID in system.clients.client_options. So you can use
+ * the session ID to find the connections of this session there.
+ *
+ * The session ID is different from the client ID
+ * (@see cass_session_get_client_id()):
+ * - The driver makes the session ID, and the application cannot set it. But the
+ *   client ID comes from the application.
+ * - Each connect makes a new session ID. But all sessions that connect with the
+ *   same cluster have the same client ID.
+ *
+ * The session has a session ID only while it is connected. This function does
+ * not wait for a connect or a close that is in progress:
+ * - It returns an error until the connect completes.
+ * - After a call to cass_session_close(), it can still return the session ID
+ *   until the close completes.
+ *
+ * @public @memberof CassSession
+ *
+ * @param[in] session
+ * @param[out] output The session ID.
+ * @return CASS_OK if successful. CASS_ERROR_LIB_NO_HOSTS_AVAILABLE if the
+ * session is not connected. CASS_ERROR_LIB_BAD_PARAMS if a pointer is NULL.
+ */
+CASS_EXPORT CassError
+cass_session_get_session_id(const CassSession* session, CassUuid* output);
+
 /***********************************************************************************
  *
  * Schema Metadata

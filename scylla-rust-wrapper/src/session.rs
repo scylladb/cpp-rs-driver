@@ -690,6 +690,47 @@ pub unsafe extern "C" fn cass_session_get_client_id(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn cass_session_get_session_id(
+    session: CassBorrowedSharedPtr<CassSession, CConst>,
+    output: *mut CassUuid,
+) -> CassError {
+    let Some(cass_session) = ArcFFI::as_ref(session) else {
+        tracing::error!("Provided null session pointer to cass_session_get_session_id!");
+        return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+    };
+    if output.is_null() {
+        tracing::error!("Provided null output pointer to cass_session_get_session_id!");
+        return CassError::CASS_ERROR_LIB_BAD_PARAMS;
+    }
+
+    let Ok(session_guard) = cass_session.try_read() else {
+        tracing::error!(
+            "Called cass_session_get_session_id on a connecting/disconnecting session! \
+            Wait for it to finish first."
+        );
+        return CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE;
+    };
+
+    // Each connect makes a new Rust Driver session, which has a new session ID.
+    // So a session that is not connected has no session ID.
+    let Some(connected_session) = session_guard.connected.as_ref() else {
+        return CassError::CASS_ERROR_LIB_NO_HOSTS_AVAILABLE;
+    };
+
+    // SAFETY: `output` is not null, because we checked it above. The caller
+    // guarantees that `output` is aligned and valid for a write of a `CassUuid`.
+    // `std::ptr::write` does not read or drop the old value, so the memory
+    // at `output` can be uninitialized.
+    unsafe {
+        std::ptr::write(
+            output,
+            CassUuid::from(connected_session.session.session_id()),
+        )
+    };
+    CassError::CASS_OK
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn cass_session_get_schema_meta(
     session: CassBorrowedSharedPtr<CassSession, CConst>,
 ) -> CassOwnedExclusivePtr<CassSchemaMeta, CConst> {
