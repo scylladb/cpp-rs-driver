@@ -9,12 +9,13 @@ use crate::types::size_t;
 use libc::{c_int, strlen};
 use openssl::ssl::SslVerifyMode;
 use openssl_sys::{
-    BIO, BIO_free_all, BIO_new_mem_buf, EVP_PKEY_free, PEM_read_bio_PrivateKey, PEM_read_bio_X509,
-    SSL_CTX, SSL_CTX_add_extra_chain_cert, SSL_CTX_free, SSL_CTX_new, SSL_CTX_set_cert_store,
-    SSL_CTX_set_verify, SSL_CTX_use_PrivateKey, SSL_CTX_use_certificate, TLS_method, X509_STORE,
-    X509_STORE_CTX, X509_STORE_CTX_get_error, X509_STORE_CTX_set_error, X509_STORE_add_cert,
-    X509_STORE_new, X509_V_ERR_EMAIL_MISMATCH, X509_V_ERR_HOSTNAME_MISMATCH,
-    X509_V_ERR_IP_ADDRESS_MISMATCH, X509_V_OK, X509_free,
+    BIO, BIO_free_all, BIO_new_mem_buf, ERR_GET_LIB, ERR_GET_REASON, ERR_LIB_PEM, ERR_clear_error,
+    ERR_peek_last_error, EVP_PKEY_free, PEM_R_NO_START_LINE, PEM_read_bio_PrivateKey,
+    PEM_read_bio_X509, SSL_CTX, SSL_CTX_add_extra_chain_cert, SSL_CTX_ctrl, SSL_CTX_free,
+    SSL_CTX_new, SSL_CTX_set_cert_store, SSL_CTX_set_verify, SSL_CTX_use_PrivateKey,
+    SSL_CTX_use_certificate, TLS_method, X509_STORE, X509_STORE_CTX, X509_STORE_CTX_get_error,
+    X509_STORE_CTX_set_error, X509_STORE_add_cert, X509_STORE_new, X509_V_ERR_EMAIL_MISMATCH,
+    X509_V_ERR_HOSTNAME_MISMATCH, X509_V_ERR_IP_ADDRESS_MISMATCH, X509_V_OK, X509_free,
 };
 use std::convert::TryInto;
 use std::os::raw::c_char;
@@ -32,6 +33,9 @@ impl FFI for CassSsl {
 
 /// Type of the verification callback accepted by `SSL_CTX_set_verify()`.
 type VerifyCallback = Option<extern "C" fn(c_int, *mut X509_STORE_CTX) -> c_int>;
+
+/// Not exported by `openssl_sys`, see `SSL_CTX_clear_extra_chain_certs()` in OpenSSL.
+const SSL_CTRL_CLEAR_EXTRA_CHAIN_CERTS: c_int = 83;
 
 /// All bits recognised by [`cass_ssl_set_verify_flags`].
 const CASS_SSL_VERIFY_KNOWN_FLAGS: i32 = (CassSslVerifyFlags::CASS_SSL_VERIFY_PEER_CERT.0
@@ -352,7 +356,18 @@ unsafe extern "C" fn SSL_CTX_use_certificate_chain_bio(
 
     ret = unsafe { SSL_CTX_use_certificate(ssl_context, x) };
 
-    if ret != 1 {
+    if ret == 1 {
+        // The leaf is installed, now add the following certificates as its chain.
+        // Drop the chain of a certificate set earlier.
+        unsafe {
+            SSL_CTX_ctrl(
+                ssl_context,
+                SSL_CTRL_CLEAR_EXTRA_CHAIN_CERTS,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+
         loop {
             let ca = unsafe {
                 PEM_read_bio_X509(
@@ -364,7 +379,13 @@ unsafe extern "C" fn SSL_CTX_use_certificate_chain_bio(
             };
 
             if ca.is_null() {
-                ret = 0;
+                // This is usually just the end of the input.
+                let err = unsafe { ERR_peek_last_error() };
+                if ERR_GET_LIB(err) == ERR_LIB_PEM && ERR_GET_REASON(err) == PEM_R_NO_START_LINE {
+                    unsafe { ERR_clear_error() };
+                } else {
+                    ret = 0;
+                }
                 break;
             }
 
@@ -457,7 +478,14 @@ pub unsafe extern "C" fn cass_ssl_set_private_key_n(
 
 #[cfg(test)]
 mod tests {
-    use openssl_sys::SSL_CTX_get_verify_mode;
+    use openssl::asn1::Asn1Time;
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::hash::MessageDigest;
+    use openssl::nid::Nid;
+    use openssl::pkey::PKey;
+    use openssl::x509::{X509Builder, X509NameBuilder};
+    use openssl_sys::{OPENSSL_sk_num, SSL_CTX_get_extra_chain_certs, SSL_CTX_get_verify_mode};
+    use std::ffi::CString;
 
     use super::*;
 
@@ -465,6 +493,71 @@ mod tests {
     fn verify_mode(ssl: &CassBorrowedSharedPtr<'_, CassSsl, CMut>) -> c_int {
         let ssl = ArcFFI::as_ref(ssl.borrow()).unwrap();
         unsafe { SSL_CTX_get_verify_mode(ssl.ssl_context) }
+    }
+
+    /// Creates a self-signed certificate in the PEM format.
+    fn cert_pem(common_name: &str) -> String {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", common_name).unwrap();
+        let name = name.build();
+
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+        String::from_utf8(builder.build().to_pem().unwrap()).unwrap()
+    }
+
+    /// Returns the number of chain certificates configured in the `SSL_CTX`.
+    fn chain_len(ssl: &CassBorrowedSharedPtr<'_, CassSsl, CMut>) -> c_int {
+        let ssl = ArcFFI::as_ref(ssl.borrow()).unwrap();
+        let mut chain = std::ptr::null_mut();
+        unsafe { SSL_CTX_get_extra_chain_certs(ssl.ssl_context, &mut chain) };
+        if chain.is_null() {
+            0
+        } else {
+            unsafe { OPENSSL_sk_num(chain as *const _) }
+        }
+    }
+
+    #[test]
+    fn set_cert_installs_the_whole_chain() {
+        let set_cert = |ssl: &CassOwnedSharedPtr<CassSsl, CMut>, pem: &str| unsafe {
+            let pem = CString::new(pem).unwrap();
+            cass_ssl_set_cert(ssl.borrow(), CassStrNulTerminated::from_cstr(&pem))
+        };
+        let [leaf, int1, int2] = ["leaf", "int1", "int2"].map(cert_pem);
+
+        unsafe {
+            let ssl = cass_ssl_new();
+
+            let bundle = format!("{leaf}{int1}{int2}");
+            assert_eq!(set_cert(&ssl, &bundle), CassError::CASS_OK);
+            assert_eq!(chain_len(&ssl.borrow()), 2);
+
+            // A new certificate replaces the old chain.
+            assert_eq!(set_cert(&ssl, &leaf), CassError::CASS_OK);
+            assert_eq!(chain_len(&ssl.borrow()), 0);
+
+            // A damaged intermediate certificate is an error.
+            let damaged =
+                format!("{leaf}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+            assert_eq!(
+                set_cert(&ssl, &damaged),
+                CassError::CASS_ERROR_SSL_INVALID_CERT
+            );
+
+            cass_ssl_free(ssl);
+        }
     }
 
     #[test]
