@@ -20,7 +20,7 @@
     "prBodyDefinitions": {
         "Release notes": "{{#each releases}}{{#if releaseNotes.url}}[{{{version}}}]({{{releaseNotes.url}}}) {{/if}}{{/each}}"
     },
-    "description": "Global branch-creation cadence: Renovate may only open update branches on Saturdays.",
+    "description": "Global branch-creation cadence: by default, Renovate may only open update branches on Saturdays. A rule below can set its own schedule. `scylladb/**` actions, shared workflows and Docker images can update at any time.",
     "schedule": [
         "* * * * 6"
     ],
@@ -100,14 +100,33 @@
             "minimumReleaseAge": "60 days"
         },
         {
-            "description": "Skip wait period for scylladb actions. This is generally a no-op, because minimumReleaseAge doesn't work for pure hashes on branches - it needs releases. Keeping it here in case this changes in the future.",
+            "description": "Our own actions and shared workflows: no wait and no schedule. Their pins follow a branch, so each new commit would restart the wait.",
             "matchManagers": [
                 "github-actions"
             ],
             "matchPackageNames": [
-                "/^scylladb-actions\\//",
-                "/^scylladb\\//"
+                "scylladb/**"
             ],
+            "schedule": [
+                "at any time"
+            ],
+            "groupName": null,
+            "groupSlug": null,
+            "minimumReleaseAge": null
+        },
+        {
+            "description": "Our own Docker images, for example ScyllaDB: no wait and no schedule.",
+            "matchDatasources": [
+                "docker"
+            ],
+            "matchPackageNames": [
+                "scylladb/**"
+            ],
+            "schedule": [
+                "at any time"
+            ],
+            "groupName": null,
+            "groupSlug": null,
             "minimumReleaseAge": null
         },
         {
