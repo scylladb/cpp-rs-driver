@@ -30,4 +30,3 @@ jobs:
     with:
       save-artifacts: false
       build-type: Release
-    secrets: inherit

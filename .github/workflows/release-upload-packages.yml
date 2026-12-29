@@ -19,7 +19,6 @@ jobs:
     with:
       save-artifacts: true
       build-type: Release
-    secrets: inherit
 
   publish:
     name: Upload artifacts to release
