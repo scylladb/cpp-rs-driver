@@ -37,6 +37,9 @@ env:
   CMAKE_BUILD_TYPE: ${{ inputs.build-type }}
   CMAKE_FLAGS: ${{ inputs.extra-cmake-flags }}
 
+permissions:
+  contents: read
+
 jobs:
   linux-deb:
     name: Linux DEB packages

@@ -25,6 +25,9 @@ env:
     /tmp/ccm*/ccm*/node*/logs/*
     /tmp/ccm-rust/*/*/node*/logs/*
 
+permissions:
+  contents: read
+
 jobs:
   build-lint-and-unit-test:
     name: Build, lint and run unit tests

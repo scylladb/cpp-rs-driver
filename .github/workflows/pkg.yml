@@ -21,6 +21,9 @@ on:
 env:
   CARGO_TERM_COLORS: always
 
+permissions:
+  contents: read
+
 jobs:
   build-packages:
     uses: ./.github/workflows/build-cpack-packages.yml

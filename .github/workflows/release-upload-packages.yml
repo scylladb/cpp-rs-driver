@@ -11,7 +11,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-packages:
@@ -25,6 +25,8 @@ jobs:
     name: Upload artifacts to release
     runs-on: ubuntu-22.04
     needs: build-packages
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG_NAME: ${{ inputs.release-tag || github.event.release.tag_name }}
