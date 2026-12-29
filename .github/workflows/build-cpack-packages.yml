@@ -70,10 +70,10 @@ jobs:
     name: Linux RPM packages
     runs-on: ubuntu-24.04
     container:
-      image: fedora:latest
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     services:
       scylla:
-        image: scylladb/scylla
+        image: scylladb/scylla:2026.4.0@sha256:ec2b92d2a99af1d1034c473f28aba714ed5e4ef909645ca004aa3381e8622447
         ports:
           - 9042:9042
         options: >-
