@@ -37,12 +37,17 @@ env:
   CMAKE_BUILD_TYPE: ${{ inputs.build-type }}
   CMAKE_FLAGS: ${{ inputs.extra-cmake-flags }}
 
+permissions:
+  contents: read
+
 jobs:
   linux-deb:
     name: Linux DEB packages
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - name: Build and test DEB packages
         run: make test-package-deb
@@ -65,10 +70,10 @@ jobs:
     name: Linux RPM packages
     runs-on: ubuntu-24.04
     container:
-      image: fedora:latest
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     services:
       scylla:
-        image: scylladb/scylla
+        image: scylladb/scylla:2026.4.0@sha256:ec2b92d2a99af1d1034c473f28aba714ed5e4ef909645ca004aa3381e8622447
         ports:
           - 9042:9042
         options: >-
@@ -81,6 +86,8 @@ jobs:
         run: dnf -y install git make cmake gcc-c++ findutils rpm-build ninja-build pkgconf-pkg-config openssl-devel clang
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
 
@@ -103,6 +110,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
 
@@ -128,6 +137,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - name: Build and test Windows packages (MSI)
         run: make test-package-windows
