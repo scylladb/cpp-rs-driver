@@ -73,7 +73,7 @@ jobs:
       image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     services:
       scylla:
-        image: scylladb/scylla:2026.4.0@sha256:ec2b92d2a99af1d1034c473f28aba714ed5e4ef909645ca004aa3381e8622447
+        image: scylladb/scylla:2026.4.2@sha256:500bee6112c49bac6d5cd23b56bbd9edc6a9f389c3f41b8910563c8565876be5
         ports:
           - 9042:9042
         options: >-
