@@ -184,6 +184,17 @@ macro_rules! make_appender {
     }
 }
 
+/// Used by binders of values which are passed as pointers to driver's structures.
+pub(crate) fn non_null_value<'a, T>(
+    value: Option<&'a T>,
+    fn_name: &str,
+) -> Result<&'a T, crate::cass_error::CassError> {
+    value.ok_or_else(|| {
+        tracing::error!("Provided null value pointer to {}!", fn_name);
+        crate::cass_error::CassError::CASS_ERROR_LIB_BAD_PARAMS
+    })
+}
+
 // Types for which binding is not implemented:
 // custom - Not implemented in Rust driver
 
@@ -388,7 +399,7 @@ macro_rules! invoke_binder_maker_macro_with_type {
             $consume_v,
             $fn,
             |p: CassBorrowedSharedPtr<crate::cql_types::collection::CassCollection, CConst>| {
-                std::convert::TryInto::try_into(BoxFFI::as_ref(p).unwrap()).map(Some)
+                std::convert::TryInto::try_into($crate::binding::non_null_value(BoxFFI::as_ref(p), stringify!($fn))?).map(Some)
             },
             [p @ CassBorrowedSharedPtr<crate::cql_types::collection::CassCollection, CConst>]
         );
@@ -399,7 +410,7 @@ macro_rules! invoke_binder_maker_macro_with_type {
             $consume_v,
             $fn,
             |p: CassBorrowedSharedPtr<crate::cql_types::tuple::CassTuple, CConst>| {
-                Ok(Some(BoxFFI::as_ref(p).unwrap().into()))
+                Ok(Some($crate::binding::non_null_value(BoxFFI::as_ref(p), stringify!($fn))?.into()))
             },
             [p @ CassBorrowedSharedPtr<crate::cql_types::tuple::CassTuple, CConst>]
         );
@@ -410,7 +421,7 @@ macro_rules! invoke_binder_maker_macro_with_type {
             $consume_v,
             $fn,
             |p: CassBorrowedSharedPtr<crate::cql_types::user_type::CassUserType, CConst>| {
-                Ok(Some(BoxFFI::as_ref(p).unwrap().into()))
+                Ok(Some($crate::binding::non_null_value(BoxFFI::as_ref(p), stringify!($fn))?.into()))
             },
             [p @ CassBorrowedSharedPtr<crate::cql_types::user_type::CassUserType, CConst>]
         );
@@ -421,7 +432,7 @@ macro_rules! invoke_binder_maker_macro_with_type {
             $consume_v,
             $fn,
             |p: CassBorrowedSharedPtr<crate::cql_types::vector::CassVector, CConst>| {
-                Ok(Some(BoxFFI::as_ref(p).unwrap().into()))
+                Ok(Some($crate::binding::non_null_value(BoxFFI::as_ref(p), stringify!($fn))?.into()))
             },
             [p @ CassBorrowedSharedPtr<crate::cql_types::vector::CassVector, CConst>]
         );

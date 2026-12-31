@@ -893,16 +893,45 @@ mod tests {
     use std::str::FromStr;
 
     use crate::argconv::{
-        BoxFFI, CassStrLen, CassStrLenDelimited, CassStrNulTerminated, RefFFI, make_c_str,
+        BoxFFI, CConst, CassStrLen, CassStrLenDelimited, CassStrNulTerminated, RefFFI, make_c_str,
     };
     use crate::cass_error::CassError;
     use crate::cql_types::inet::CassInet;
     use crate::statements::statement::{
-        cass_statement_set_host, cass_statement_set_host_inet, cass_statement_set_node,
+        cass_statement_bind_collection, cass_statement_bind_tuple, cass_statement_bind_user_type,
+        cass_statement_bind_vector, cass_statement_set_host, cass_statement_set_host_inet,
+        cass_statement_set_node,
     };
     use crate::testing::utils::assert_cass_error_eq;
 
     use super::{cass_statement_free, cass_statement_new};
+
+    #[test]
+    fn test_statement_bind_null_nested_values() {
+        unsafe {
+            let mut statement =
+                cass_statement_new(CassStrNulTerminated::from_raw(make_c_str!("dummy")), 1);
+
+            assert_cass_error_eq!(
+                CassError::CASS_ERROR_LIB_BAD_PARAMS,
+                cass_statement_bind_collection(statement.borrow_mut(), 0, BoxFFI::null::<CConst>())
+            );
+            assert_cass_error_eq!(
+                CassError::CASS_ERROR_LIB_BAD_PARAMS,
+                cass_statement_bind_tuple(statement.borrow_mut(), 0, BoxFFI::null::<CConst>())
+            );
+            assert_cass_error_eq!(
+                CassError::CASS_ERROR_LIB_BAD_PARAMS,
+                cass_statement_bind_user_type(statement.borrow_mut(), 0, BoxFFI::null::<CConst>())
+            );
+            assert_cass_error_eq!(
+                CassError::CASS_ERROR_LIB_BAD_PARAMS,
+                cass_statement_bind_vector(statement.borrow_mut(), 0, BoxFFI::null::<CConst>())
+            );
+
+            cass_statement_free(statement);
+        }
+    }
 
     #[test]
     fn test_statement_set_host() {
