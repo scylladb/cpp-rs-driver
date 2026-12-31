@@ -593,9 +593,11 @@ pub unsafe extern "C" fn cass_row_get_column_by_name_n<'result>(
     let mut name_str = name_str;
     let mut is_case_sensitive = false;
 
-    if name_str.starts_with('\"') && name_str.ends_with('\"') {
-        name_str = name_str.strip_prefix('\"').unwrap();
-        name_str = name_str.strip_suffix('\"').unwrap();
+    if let Some(unquoted) = name_str
+        .strip_prefix('\"')
+        .and_then(|name| name.strip_suffix('\"'))
+    {
+        name_str = unquoted;
         is_case_sensitive = true;
     }
 
@@ -1533,6 +1535,13 @@ mod tests {
             let value = super::cass_row_get_column_by_name(
                 row_ptr.borrow(),
                 CassStrNulTerminated::from_cstr(c"no_such_col"),
+            );
+            assert!(RefFFI::is_null(&value));
+
+            // A single quote character is not a quoted name: returns null.
+            let value = super::cass_row_get_column_by_name(
+                row_ptr.borrow(),
+                CassStrNulTerminated::from_cstr(c"\""),
             );
             assert!(RefFFI::is_null(&value));
 
